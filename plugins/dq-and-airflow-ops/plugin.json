@@ -1,0 +1,20 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "dq-and-airflow-ops",
+  "version": "0.1.0",
+  "description": "Student workflow scaffolds for Airflow incremental backfills, weekend FX handling, and PySpark Data Quality rule authoring.",
+  "author": {
+    "name": "CorpTech Lakehouse Course Team",
+    "url": "https://github.com/smoothgrinder/spark-lakehouse-marketplace"
+  },
+  "homepage": "https://github.com/smoothgrinder/spark-lakehouse-marketplace",
+  "repository": "https://github.com/smoothgrinder/spark-lakehouse-marketplace",
+  "license": "MIT",
+  "keywords": [
+    "airflow",
+    "data-quality",
+    "backfill",
+    "idempotency",
+    "spark"
+  ]
+}

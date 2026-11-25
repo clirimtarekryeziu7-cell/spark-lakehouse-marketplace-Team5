@@ -1,0 +1,20 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "lakehouse-reporting-ml",
+  "version": "0.1.0",
+  "description": "Student audit scaffolds for Gold KPI consistency, DuckDB/Streamlit reporting checks, and ML churn target-leakage reviews.",
+  "author": {
+    "name": "CorpTech Lakehouse Course Team",
+    "url": "https://github.com/smoothgrinder/spark-lakehouse-marketplace"
+  },
+  "homepage": "https://github.com/smoothgrinder/spark-lakehouse-marketplace",
+  "repository": "https://github.com/smoothgrinder/spark-lakehouse-marketplace",
+  "license": "MIT",
+  "keywords": [
+    "gold-layer",
+    "duckdb",
+    "streamlit",
+    "ml-leakage",
+    "kpi"
+  ]
+}

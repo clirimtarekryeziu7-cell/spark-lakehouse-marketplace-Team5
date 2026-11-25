@@ -1,0 +1,20 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "lakehouse-dev-ops",
+  "version": "0.1.0",
+  "description": "Local Docker stack diagnostics, dataset verification, workspace rules, and CI/security triage helpers for spark-lakehouse-starter.",
+  "author": {
+    "name": "CorpTech Lakehouse Course Team",
+    "url": "https://github.com/smoothgrinder/spark-lakehouse-marketplace"
+  },
+  "homepage": "https://github.com/smoothgrinder/spark-lakehouse-marketplace",
+  "repository": "https://github.com/smoothgrinder/spark-lakehouse-marketplace",
+  "license": "MIT",
+  "keywords": [
+    "spark",
+    "delta-lake",
+    "docker-compose",
+    "lakehouse",
+    "devops"
+  ]
+}

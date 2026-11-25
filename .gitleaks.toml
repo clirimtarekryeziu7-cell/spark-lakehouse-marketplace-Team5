@@ -1,0 +1,11 @@
+title = "spark-lakehouse-marketplace gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Ignore local virtualenvs and pytest cache directories"
+paths = [
+    '''^\.venv/''',
+    '''^\.pytest_cache/''',
+]

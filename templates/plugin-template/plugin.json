@@ -1,0 +1,18 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "my-lakehouse-plugin",
+  "version": "0.1.0",
+  "description": "Template Agent Plugins 1.0 bundle for packaging lakehouse engineering rules and skills.",
+  "author": {
+    "name": "Your Name or Team",
+    "url": "https://github.com/smoothgrinder/spark-lakehouse-marketplace"
+  },
+  "homepage": "https://github.com/smoothgrinder/spark-lakehouse-marketplace",
+  "repository": "https://github.com/smoothgrinder/spark-lakehouse-marketplace",
+  "license": "MIT",
+  "keywords": [
+    "spark",
+    "lakehouse",
+    "template"
+  ]
+}

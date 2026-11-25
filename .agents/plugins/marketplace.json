@@ -1,0 +1,56 @@
+{
+  "name": "spark-lakehouse-marketplace",
+  "interface": {
+    "displayName": "Spark Lakehouse Marketplace"
+  },
+  "plugins": [
+    {
+      "name": "lakehouse-dev-ops",
+      "source": {
+        "source": "local",
+        "path": "./plugins/lakehouse-dev-ops"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    },
+    {
+      "name": "spark-medallion-coach",
+      "source": {
+        "source": "local",
+        "path": "./plugins/spark-medallion-coach"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Data Engineering"
+    },
+    {
+      "name": "dq-and-airflow-ops",
+      "source": {
+        "source": "local",
+        "path": "./plugins/dq-and-airflow-ops"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Data Engineering"
+    },
+    {
+      "name": "lakehouse-reporting-ml",
+      "source": {
+        "source": "local",
+        "path": "./plugins/lakehouse-reporting-ml"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Data Engineering"
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "name": "spark-lakehouse-marketplace",
+  "metadata": {
+    "description": "Cross-harness agent plugins and engineering skill scaffolds for the CorpTech Spark Lakehouse course project.",
+    "version": "0.1.0"
+  },
+  "owner": {
+    "name": "CorpTech Lakehouse Course Team"
+  },
+  "plugins": [
+    {
+      "name": "lakehouse-dev-ops",
+      "description": "Local Docker stack diagnostics, dataset verification, workspace rules, and CI/security triage helpers for spark-lakehouse-starter.",
+      "version": "0.1.0",
+      "source": "./plugins/lakehouse-dev-ops"
+    },
+    {
+      "name": "spark-medallion-coach",
+      "description": "Student engineering checklist scaffolds for Bronze metadata, Silver quarantine, Spark join skew inspection, and SCD Type 2 verification.",
+      "version": "0.1.0",
+      "source": "./plugins/spark-medallion-coach"
+    },
+    {
+      "name": "dq-and-airflow-ops",
+      "description": "Student workflow scaffolds for Airflow incremental backfills, weekend FX handling, and PySpark Data Quality rule authoring.",
+      "version": "0.1.0",
+      "source": "./plugins/dq-and-airflow-ops"
+    },
+    {
+      "name": "lakehouse-reporting-ml",
+      "description": "Student audit scaffolds for Gold KPI consistency, DuckDB/Streamlit reporting checks, and ML churn target-leakage reviews.",
+      "version": "0.1.0",
+      "source": "./plugins/lakehouse-reporting-ml"
+    }
+  ]
+}

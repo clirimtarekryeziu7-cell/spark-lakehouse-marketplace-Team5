@@ -1,0 +1,20 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "spark-medallion-coach",
+  "version": "0.1.0",
+  "description": "Student engineering checklist scaffolds for Bronze metadata, Silver quarantine, Spark join skew inspection, and SCD Type 2 verification.",
+  "author": {
+    "name": "CorpTech Lakehouse Course Team",
+    "url": "https://github.com/smoothgrinder/spark-lakehouse-marketplace"
+  },
+  "homepage": "https://github.com/smoothgrinder/spark-lakehouse-marketplace",
+  "repository": "https://github.com/smoothgrinder/spark-lakehouse-marketplace",
+  "license": "MIT",
+  "keywords": [
+    "pyspark",
+    "medallion",
+    "scd2",
+    "skew",
+    "checklist"
+  ]
+}
