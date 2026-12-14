@@ -1,0 +1,152 @@
+"""Unit tests for the gold-kpi-verifier skill script (`check_gold_kpis.py`)."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = (
+    REPO_ROOT
+    / "plugins"
+    / "lakehouse-reporting-ml"
+    / "skills"
+    / "gold-kpi-verifier"
+    / "scripts"
+    / "check_gold_kpis.py"
+)
+
+
+def _load() -> Any:
+    spec = importlib.util.spec_from_file_location("check_gold_kpis", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+kpis = _load()
+
+
+def test_every_check_has_a_rule_and_known_placeholders() -> None:
+    for check in kpis.CHECKS:
+        assert check.rule
+        assert check.severity in {"FAIL", "WARN"}
+        for name in check.uses:
+            assert name in kpis.SILVER
+            assert "{" + name + "}" in check.failed_sql
+        assert "{t}" in check.failed_sql
+
+
+def test_interpret_maps_probe_lines_to_statuses() -> None:
+    checks = kpis.CHECKS[:4]
+    lines = [
+        json.dumps({"table": checks[0].table, "name": checks[0].name, "failed": 0, "total": 9}),
+        json.dumps({"table": checks[1].table, "name": checks[1].name, "failed": 2, "total": 9}),
+        json.dumps({"table": checks[2].table, "name": checks[2].name, "skip": "not built yet"}),
+        "some log line the container printed",
+    ]
+    statuses = [r.status for r in kpis.interpret(lines, checks)]
+    assert statuses == ["PASS", "FAIL", "SKIP", "SKIP"]
+
+
+def test_reporting_scan_flags_silver_reads(tmp_path: Path) -> None:
+    views = tmp_path / "reporting" / "views"
+    views.mkdir(parents=True)
+    (views / "good.py").write_text('T = "gold/gold_department_finance"\n', encoding="utf-8")
+    assert kpis.check_reporting_reads_gold_only(tmp_path).status == "PASS"
+
+    (views / "bad.py").write_text('T = "silver/silver_invoices"\n', encoding="utf-8")
+    result = kpis.check_reporting_reads_gold_only(tmp_path)
+    assert result.status == "FAIL"
+    assert "bad.py:1" in result.detail
+
+
+def test_cli_fails_cleanly_without_docker(tmp_path: Path, monkeypatch: Any, capsys: Any) -> None:
+    monkeypatch.setattr(kpis, "run_probe", lambda *a: ([], "docker not found"))
+    assert kpis.main(["--project-root", str(tmp_path)]) == 1
+    assert "docker not found" in capsys.readouterr().out
+
+
+# ---------- the real queries, on small Parquet stand-ins for Delta ----------
+
+
+@pytest.fixture
+def duckdb() -> Any:
+    """DuckDB is not a dev dependency here, so these tests skip where it is missing."""
+    return pytest.importorskip("duckdb")
+
+
+def _table(duckdb: Any, root: Path, rel: str, sql: str) -> None:
+    path = root / rel
+    (path / "_delta_log").mkdir(parents=True)
+    duckdb.execute(f"COPY ({sql}) TO '{(path / 'part-0.parquet').as_posix()}' (FORMAT parquet)")
+
+
+def _lakehouse(duckdb: Any, root: Path, labor_jan: float, hours_jan: float = 16.0) -> None:
+    # One project, two months: 16 hours in January, 1 in February.
+    _table(
+        duckdb,
+        root,
+        "silver/silver_invoices",
+        "SELECT * FROM (VALUES ('P1', 1000.0), ('P1', -200.0), ('P1', 500.0)) "
+        "t(project_id, amount_eur)",
+    )
+    _table(
+        duckdb,
+        root,
+        "silver/silver_timesheets",
+        "SELECT * FROM (VALUES ('E1', 'P1', DATE '2026-01-14', 8.0), "
+        "('E1', 'P1', DATE '2026-01-15', 8.0), ('E1', 'P1', DATE '2026-02-02', 1.0)) "
+        "t(emp_id, project_id, work_date, hours)",
+    )
+    _table(
+        duckdb,
+        root,
+        "gold/gold_project_profitability",
+        "SELECT project_id, year_month, inv AS invoiced_revenue_eur, cn AS credit_notes_eur, "
+        "inv + cn AS net_revenue_eur, labor AS labor_cost_eur, "
+        "inv + cn - labor AS gross_margin_eur, "
+        "CASE WHEN inv + cn <> 0 THEN (inv + cn - labor) / (inv + cn) * 100 END "
+        "AS gross_margin_pct, 10000.0 AS budget_eur, labor / 100 AS budget_utilization_pct, "
+        "hours AS billable_hours "
+        f"FROM (VALUES ('P1', '2026-01', 1000.0, -200.0, {labor_jan}, {hours_jan}), "
+        "('P1', '2026-02', 500.0, 0.0, 80.0, 1.0)) "
+        "t(project_id, year_month, inv, cn, labor, hours)",
+    )
+
+
+def _run(root: Path, monkeypatch: Any) -> dict[str, str]:
+    monkeypatch.setenv("GOLD_KPI_SCAN", "parquet")
+    proc = subprocess.run(
+        [sys.executable, "-"],
+        input=kpis.build_probe(str(root)),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return {f"{r.table}.{r.name}": r.status for r in kpis.interpret(proc.stdout.splitlines())}
+
+
+def test_correct_mart_passes_and_other_marts_skip(
+    duckdb: Any, tmp_path: Path, monkeypatch: Any
+) -> None:
+    _lakehouse(duckdb, tmp_path, 8 * 50 + 8 * 80)
+    status = _run(tmp_path, monkeypatch)
+    profit = {k: v for k, v in status.items() if k.startswith("gold_project_profitability.")}
+    assert profit and set(profit.values()) == {"PASS"}
+    assert status["gold_hr_enps_analytics.grain_unique"] == "SKIP"
+
+
+def test_lost_timesheet_hours_are_caught(duckdb: Any, tmp_path: Path, monkeypatch: Any) -> None:
+    _lakehouse(duckdb, tmp_path, 8 * 50 + 8 * 80, hours_jan=8.0)  # one January day missing in Gold
+    status = _run(tmp_path, monkeypatch)
+    assert status["gold_project_profitability.billable_hours_match_silver"] == "FAIL"
+    assert status["gold_project_profitability.net_revenue_matches_silver"] == "PASS"
