@@ -43,11 +43,12 @@ Read-only checks that a Gold mart says what `docs/SANITY_CHECKS.md` §2 says it 
 
 | Mart | Checks |
 | :--- | :--- |
-| `gold_project_profitability` | grain; net revenue = invoiced + credit notes; credit notes ≤ 0; gross margin; `gross_margin_pct` NULL when net revenue is 0 and correct otherwise; budget utilization; labour cost ≥ 0; net revenue and billable hours reconcile with Silver per project (point-in-time labour cost: manual check, see the checklist) |
-| `gold_department_finance` | grain; expense count and EUR reconcile with `silver_expenses`; utilization formula (WARN above 100%) |
-| `gold_client_engagement` | grain |
-| `gold_hr_enps_analytics` | grain; eNPS in −100..+100; respondents add up; eNPS formula with passives in the denominator |
-| `gold_employee_churn_features` | grain; `compa_ratio` formula |
+| every mart | not empty; grain unique and not NULL |
+| `gold_project_profitability` | net revenue = invoiced + credit notes; credit notes ≤ 0; gross margin; `gross_margin_pct` NULL when net revenue is 0, filled from 0.01 up, and correct; budget utilization; labour cost ≥ 0; net revenue and billable hours reconcile with Silver per project (point-in-time labour cost: manual check, see the checklist) |
+| `gold_department_finance` | expense count and EUR reconcile with `silver_expenses`; utilization formula (WARN above 100%) |
+| `gold_client_engagement` | grain only |
+| `gold_hr_enps_analytics` | eNPS in −100..+100 and filled where there are respondents; respondents add up; eNPS formula with passives in the denominator |
+| `gold_employee_churn_features` | `compa_ratio` matches the stored peer median (median vs mean: manual) |
 | `reporting/` | no reads from Landing, Bronze or Silver |
 
 A check whose columns a team named differently is `SKIP`ped with the missing column named. Rename it in `CHECKS` in the script, or add the column.

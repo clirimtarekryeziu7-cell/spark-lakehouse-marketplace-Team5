@@ -69,6 +69,12 @@ def grain_checks(table: str, grain: tuple[str, ...]) -> list[Check]:
     return [
         Check(
             table,
+            "not_empty",
+            "the mart has rows (every other check passes on an empty table)",
+            "SELECT CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END FROM {t}",
+        ),
+        Check(
+            table,
             "grain_unique",
             f"one row per ({keys})",
             f"SELECT COUNT(*) FROM (SELECT {keys} FROM {{t}} GROUP BY {keys} HAVING COUNT(*) > 1)",
@@ -131,6 +137,15 @@ CHECKS: tuple[Check, ...] = (
     ),
     Check(
         PROJECTS,
+        "gross_margin_pct_filled",
+        "gross_margin_pct is filled where net_revenue_eur >= 0.01 (NULL only at zero or negative "
+        "revenue)",
+        f"SELECT COUNT(*) FROM {{t}} WHERE net_revenue_eur >= {TOLERANCE} "
+        "AND gross_margin_pct IS NULL",
+        columns=("gross_margin_pct", "net_revenue_eur"),
+    ),
+    Check(
+        PROJECTS,
         "gross_margin_pct_formula",
         "gross_margin_pct = gross_margin_eur / net_revenue_eur × 100 where it is filled",
         "SELECT COUNT(*) FROM {t} WHERE gross_margin_pct IS NOT NULL AND "
@@ -180,9 +195,11 @@ CHECKS: tuple[Check, ...] = (
         DEPARTMENTS,
         "expenses_match_silver",
         "SUM(expense_count) = silver_expenses rows and SUM(total_expense_eur) = SUM(amount_eur)",
-        "SELECT (SELECT COUNT(*) FROM {expenses}) - (SELECT SUM(expense_count) FROM {t}) <> 0 "
-        "OR (SELECT ABS((SELECT SUM(amount_eur) FROM {expenses}) - "
-        f"(SELECT SUM(total_expense_eur) FROM {{t}}))) > {TOLERANCE}",
+        "SELECT CASE WHEN (SELECT COUNT(*) FROM {expenses}) "
+        "<> COALESCE((SELECT SUM(expense_count) FROM {t}), 0) "
+        "OR ABS(COALESCE((SELECT SUM(amount_eur) FROM {expenses}), 0) - "
+        f"COALESCE((SELECT SUM(total_expense_eur) FROM {{t}}), 0)) > {TOLERANCE} "
+        "THEN 1 ELSE 0 END",
         columns=("expense_count", "total_expense_eur"),
         uses=("expenses",),
     ),
@@ -215,6 +232,13 @@ CHECKS: tuple[Check, ...] = (
     ),
     Check(
         ENPS,
+        "enps_filled",
+        "enps_score is filled wherever respondent_count > 0",
+        "SELECT COUNT(*) FROM {t} WHERE respondent_count > 0 AND enps_score IS NULL",
+        columns=("enps_score", "respondent_count"),
+    ),
+    Check(
+        ENPS,
         "respondents_add_up",
         "promoter_count + passive_count + detractor_count = respondent_count",
         "SELECT COUNT(*) FROM {t} WHERE "
@@ -234,7 +258,8 @@ CHECKS: tuple[Check, ...] = (
     Check(
         CHURN,
         "compa_ratio_formula",
-        "compa_ratio = hourly_rate_eur / peer median rate",
+        "compa_ratio = hourly_rate_eur / peer_median_rate_eur (the mart's own stored median; "
+        "whether that is a median, not a mean, is a manual check)",
         "SELECT COUNT(*) FROM {t} WHERE peer_median_rate_eur > 0 AND "
         + _diff("compa_ratio", "hourly_rate_eur / peer_median_rate_eur"),
         columns=("compa_ratio", "hourly_rate_eur", "peer_median_rate_eur"),
@@ -242,6 +267,9 @@ CHECKS: tuple[Check, ...] = (
 )
 
 HINTS: dict[str, list[str]] = {
+    "not_empty": ["An empty Silver input or a failed join wrote 0 rows: check the job's inputs."],
+    "gross_margin_pct_filled": ["The margin % guard is too wide: NULL only when revenue <= 0."],
+    "enps_filled": ["eNPS must be computed whenever a cell has respondents."],
     "grain_unique": ["A join or union duplicated rows: check the keys you group and join on."],
     "net_revenue_matches_silver": [
         "Revenue lost or added between Silver and Gold: check the join to projects and "
@@ -303,7 +331,9 @@ for check in spec["checks"]:
     try:
         failed = con.execute(sql).fetchone()[0]
         total = con.execute("SELECT COUNT(*) FROM " + scan(rel)).fetchone()[0]
-        out["failed"] = int(failed or 0)
+        if failed is None:
+            raise duckdb.Error("the check returned NULL, so it cannot pass")
+        out["failed"] = int(failed)
         out["total"] = int(total)
     except duckdb.Error as exc:
         out["error"] = str(exc).splitlines()[0][:300]

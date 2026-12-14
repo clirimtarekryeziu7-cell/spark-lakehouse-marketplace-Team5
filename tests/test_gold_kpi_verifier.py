@@ -150,3 +150,60 @@ def test_lost_timesheet_hours_are_caught(duckdb: Any, tmp_path: Path, monkeypatc
     status = _run(tmp_path, monkeypatch)
     assert status["gold_project_profitability.billable_hours_match_silver"] == "FAIL"
     assert status["gold_project_profitability.net_revenue_matches_silver"] == "PASS"
+
+
+def test_every_mart_has_a_not_empty_check() -> None:
+    marts = {c.table for c in kpis.CHECKS}
+    with_check = {c.table for c in kpis.CHECKS if c.name == "not_empty"}
+    assert with_check == marts
+
+
+def test_a_query_error_or_null_result_fails() -> None:
+    check = kpis.CHECKS[0]
+    line = json.dumps({"table": check.table, "name": check.name, "error": "NULL"})
+    [result] = kpis.interpret([line], [check])
+    assert result.status == "FAIL"
+
+
+def _empty_department_mart(duckdb: Any, root: Path) -> None:
+    _table(
+        duckdb,
+        root,
+        "silver/silver_expenses",
+        "SELECT * FROM (VALUES ('X1', 10.0)) t(exp_id, amount_eur)",
+    )
+    _table(
+        duckdb,
+        root,
+        "gold/gold_department_finance",
+        "SELECT * FROM (VALUES ('Data', 'Travel', '2026-01', 10.0, 1)) "
+        "t(department, category, year_month, total_expense_eur, expense_count) WHERE false",
+    )
+
+
+def test_empty_mart_fails(duckdb: Any, tmp_path: Path, monkeypatch: Any) -> None:
+    _empty_department_mart(duckdb, tmp_path)
+    status = _run(tmp_path, monkeypatch)
+    assert status["gold_department_finance.not_empty"] == "FAIL"
+    assert status["gold_department_finance.expenses_match_silver"] == "FAIL"
+
+
+def test_missing_kpis_fail(duckdb: Any, tmp_path: Path, monkeypatch: Any) -> None:
+    _table(
+        duckdb,
+        tmp_path,
+        "gold/gold_project_profitability",
+        "SELECT 'P1' AS project_id, '2026-01' AS year_month, 800.0 AS net_revenue_eur, "
+        "NULL::DOUBLE AS gross_margin_pct",
+    )
+    _table(
+        duckdb,
+        tmp_path,
+        "gold/gold_hr_enps_analytics",
+        "SELECT 'Data' AS department, 'Mid' AS seniority_level, 'Remote' AS work_mode, "
+        "1 AS survey_wave, 4 AS respondent_count, NULL::DOUBLE AS enps_score",
+    )
+    status = _run(tmp_path, monkeypatch)
+    assert status["gold_project_profitability.gross_margin_pct_filled"] == "FAIL"
+    assert status["gold_hr_enps_analytics.enps_filled"] == "FAIL"
+    assert status["gold_hr_enps_analytics.not_empty"] == "PASS"
