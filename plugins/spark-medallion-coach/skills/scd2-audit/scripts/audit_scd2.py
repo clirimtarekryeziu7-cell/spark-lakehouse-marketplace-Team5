@@ -101,6 +101,10 @@ def read_rows(handle: Iterable[str], convention: Convention) -> list[dict[str, s
     """Read CSV rows and verify the columns the structural checks need."""
     reader = csv.DictReader(handle)
     columns = reader.fieldnames or []
+    if not columns:
+        raise AuditInputError(
+            "the input is empty; the table is probably not built yet, or the export failed"
+        )
     required = (
         convention.key,
         convention.valid_from,
@@ -122,12 +126,16 @@ def parse_versions(
     """Return parsed versions plus a message for every row that cannot be parsed."""
     versions: list[Version] = []
     problems: list[str] = []
-    for number, row in enumerate(rows, start=1):
+    for number, row in enumerate(rows, start=2):  # line 1 is the header
         key = _clean(row[convention.key])
         raw_start = _clean(row[convention.valid_from])
         raw_end = _clean(row[convention.valid_to])
         raw_current = _clean(row[convention.current])
-        label = f"row {number} ({convention.key}={key})"
+        label = f"line {number} ({convention.key}={key})"
+        # DictReader stores extra cells under None and fills missing ones with None.
+        if None in row or None in row.values():
+            problems.append(f"{label}: wrong number of columns")
+            continue
         if key is None or raw_start is None or raw_current is None:
             problems.append(f"{label}: NULL key, {convention.valid_from} or {convention.current}")
             continue
@@ -178,7 +186,7 @@ def _group_by_key(versions: Iterable[Version]) -> dict[str, list[Version]]:
 
 
 def _check_intervals(
-    grouped: dict[str, list[Version]], convention: Convention
+    grouped: dict[str, list[Version]], convention: Convention, *, allow_gaps: bool
 ) -> list[CheckResult]:
     """Check each interval on its own, then against the employee's earlier ones."""
     closed = convention.interval == "closed"
@@ -217,7 +225,7 @@ def _check_intervals(
             gaps,
             "Versions are contiguous per key.",
             "gap(s) between versions; facts dated inside them match no version.",
-            severity="WARN",
+            severity="WARN" if allow_gaps else "FAIL",
         ),
     ]
 
@@ -292,10 +300,13 @@ def audit(
     *,
     expect_versions: int | None = None,
     expect_keys: int | None = None,
+    allow_gaps: bool = False,
 ) -> list[CheckResult]:
     """Run every structural check on exported rows."""
     versions, problems = parse_versions(rows, convention)
     grouped = _group_by_key(versions)
+    # Counted on all rows, so one unparseable row does not also look like a lost key.
+    keys = {key for row in rows if (key := _clean(row[convention.key])) is not None}
     duplicates = [
         f"{key} / {start}: {count} rows"
         for (key, start), count in sorted(Counter((v.key, v.start) for v in versions).items())
@@ -314,11 +325,11 @@ def audit(
             f"({convention.key}, {convention.valid_from}) is unique.",
             f"duplicated ({convention.key}, {convention.valid_from}) value(s).",
         ),
-        *_check_intervals(grouped, convention),
+        *_check_intervals(grouped, convention, allow_gaps=allow_gaps),
         *_check_current(grouped),
         _check_collapsed(grouped, convention, rows[0].keys()),
         _check_expected("version_count", len(rows), expect_versions),
-        _check_expected("key_count", len(grouped), expect_keys),
+        _check_expected("key_count", len(keys), expect_keys),
     ]
 
 
@@ -362,6 +373,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--expect-versions", type=int, help="Expected number of rows.")
     parser.add_argument("--expect-keys", type=int, help="Expected number of distinct keys.")
+    parser.add_argument(
+        "--allow-gaps",
+        action="store_true",
+        help="Report gaps between versions as WARN, for histories that may have them.",
+    )
     parser.add_argument("--json", action="store_true", help="Print JSON instead of plain text.")
     return parser
 
@@ -395,6 +411,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         convention,
         expect_versions=args.expect_versions,
         expect_keys=args.expect_keys,
+        allow_gaps=args.allow_gaps,
     )
     open_end = "NULL" if convention.open_end is None else convention.open_end.isoformat()
     if args.json:

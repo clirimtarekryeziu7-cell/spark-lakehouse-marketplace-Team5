@@ -18,7 +18,7 @@ Read-only audit of `silver_employees_scd2` and the joins that use it. Report fin
 
 ## 2. Run the Structural Audit
 
-Run this from the project checkout. The `reporting` service mounts the lakehouse read-only, and the rows go straight through the pipe, so no employee data is written to disk. Replace `<skill-dir>` with this skill's folder.
+This pipes the table into [audit_scd2.py](./scripts/audit_scd2.py). Run it from the project checkout. The `reporting` service mounts the lakehouse read-only, and the rows go straight through the pipe, so no employee data is written to disk. Replace `<skill-dir>` with this skill's folder.
 
 ```bash
 docker compose run --rm --no-deps -T -e PYTHONDONTWRITEBYTECODE=1 reporting python -c "import sys; from reporting.db import read_delta_table as r; r('silver/silver_employees_scd2').to_csv(sys.stdout, index=False)" | python <skill-dir>/scripts/audit_scd2.py --expect-keys 1200
@@ -26,18 +26,19 @@ docker compose run --rm --no-deps -T -e PYTHONDONTWRITEBYTECODE=1 reporting pyth
 
 - The defaults are Team5's convention. Use `--interval half-open` or `--open-end null` for a different one.
 - Add `--expect-versions` with the count for your window from the reference. Use `--csv <file>` for an existing export and `--json` for structured output.
-- Exit code `0` means no `FAIL`, `1` means at least one, and `2` means the input could not be audited.
+- Exit code `0` means no `FAIL`, `1` means at least one, and `2` means the input could not be audited. If `2` comes with "the input is empty", the table is usually not built yet.
+- A gap is a `FAIL`, because the Team5 history is contiguous by design. Use `--allow-gaps` for a table where gaps are valid, such as one with rehires.
 
 | Check | Severity | What a hit means |
 | :--- | :--- | :--- |
-| `parseable_rows` | FAIL | NULL key, bad date, or an open end that breaks the convention |
+| `parseable_rows` | FAIL | Wrong number of columns, NULL key, bad date, or an open end that breaks the convention |
 | `unique_version_key` | FAIL | Two versions of one employee start on the same day |
 | `no_negative_ranges` | FAIL | A version covers no day |
 | `no_overlaps` | FAIL | One work date matches two versions, so labor cost is counted twice |
+| `contiguous_history` | FAIL | Work dates inside the gap match no version, so Gold's point-in-time join fails later |
 | `single_current` | FAIL | An employee has no current row, or several |
 | `current_matches_open_end` | FAIL | `is_current` and `valid_to` disagree |
 | `version_count`, `key_count` | FAIL | Counts differ from the expected ones you passed |
-| `contiguous_history` | WARN | Work dates inside the gap match no version |
 | `unchanged_versions_collapsed` | WARN | Snapshots without a tracked change opened a version |
 
 ## 3. Review What the Rows Cannot Show

@@ -78,7 +78,7 @@ def test_closed_table_audited_as_half_open_shows_gaps() -> None:
         f"E1,2026-01-05,{OPEN},true,Data,60",
         interval="half-open",
     )
-    assert statuses["contiguous_history"] == "WARN"
+    assert statuses["contiguous_history"] == "FAIL"
     assert statuses["no_overlaps"] == "PASS"
 
 
@@ -166,6 +166,35 @@ def test_null_open_end_must_be_declared() -> None:
 )
 def test_unparseable_rows_fail(line: str) -> None:
     assert _statuses(line)["parseable_rows"] == "FAIL"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"E1,2026-01-01,{OPEN},true,Data",  # a column is missing
+        f"E1,2026-01-01,{OPEN},true,Data,50,extra",
+    ],
+)
+def test_rows_with_the_wrong_number_of_columns_fail(line: str) -> None:
+    rules = audit_scd2.Convention(tracked=TRACKED)
+    rows = audit_scd2.read_rows([HEADER, f"E0,2026-01-01,{OPEN},true,Data,50", line], rules)
+    result = audit_scd2.audit(rows, rules, expect_keys=2)
+    by_name = {item.name: item for item in result}
+    assert by_name["parseable_rows"].status == "FAIL"
+    assert by_name["parseable_rows"].details["examples"] == [
+        "line 3 (emp_id=E1): wrong number of columns"
+    ]
+    assert by_name["key_count"].status == "PASS"  # the bad row is not also a lost employee
+
+
+def test_gap_fails_unless_allowed(tmp_path: Path) -> None:
+    export = tmp_path / "scd2.csv"
+    export.write_text(
+        f"{HEADER}\nE1,2026-01-01,2026-01-03,false,Data,50\nE1,2026-01-06,{OPEN},true,Data,60\n",
+        encoding="utf-8",
+    )
+    assert audit_scd2.main(["--csv", str(export)]) == 1
+    assert audit_scd2.main(["--csv", str(export), "--allow-gaps"]) == 0
 
 
 def test_midnight_timestamps_from_export_tools_are_accepted() -> None:
