@@ -1,0 +1,128 @@
+"""Unit tests for the airflow-backfill-planner skill scripts."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+SCRIPTS = (
+    Path(__file__).resolve().parent.parent
+    / "plugins"
+    / "dq-and-airflow-ops"
+    / "skills"
+    / "airflow-backfill-planner"
+    / "scripts"
+)
+
+
+def _load(name: str) -> Any:
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+plan = _load("plan_backfill")
+runs = _load("check_dag_runs")
+
+
+# ---------- plan_backfill.py ----------
+
+
+@pytest.mark.parametrize(
+    ("window", "dates", "fx", "surveys"),
+    [("slice", 14, 10, 6), ("dev", 200, 142, 16), ("holdout", 70, 50, 0)],
+)
+def test_windows_match_sanity_checks(window: str, dates: int, fx: int, surveys: int) -> None:
+    start, end = plan.WINDOWS[window]
+    result = plan.make_plan(start, end, minutes_per_date=30, chunk_days=7)
+    assert (result.dates, result.fx_weekdays, result.survey_dates) == (dates, fx, surveys)
+
+
+def test_chunks_cover_the_range_without_gaps() -> None:
+    result = plan.make_plan(date(2026, 1, 1), date(2026, 1, 14), minutes_per_date=30, chunk_days=5)
+    assert [(c.start, c.end) for c in result.chunks] == [
+        ("2026-01-01", "2026-01-05"),
+        ("2026-01-06", "2026-01-10"),
+        ("2026-01-11", "2026-01-14"),
+    ]
+    assert sum(c.dates for c in result.chunks) == 14
+    assert "--start-date 2026-01-06 --end-date 2026-01-10" in result.chunks[1].command
+
+
+def test_estimate_and_rerun_command() -> None:
+    result = plan.make_plan(date(2026, 1, 1), date(2026, 7, 19), minutes_per_date=30, chunk_days=7)
+    assert result.estimated_hours == 100.0
+    assert result.rerun_one_date.endswith("--reset-dagruns -y")
+
+
+def test_holdout_plan_warns_to_run_on_top_of_the_200_days() -> None:
+    start, end = plan.WINDOWS["holdout"]
+    notes = " ".join(plan.make_plan(start, end, minutes_per_date=30, chunk_days=7).notes)
+    assert "on top of the finished 200 days" in notes
+    assert "No survey wave" in notes
+
+
+def test_bad_ranges_are_refused(capsys: Any) -> None:
+    assert plan.main(["--start", "2026-01-05", "--end", "2026-01-01"]) == 2
+    assert "before start" in capsys.readouterr().err
+    with pytest.raises(ValueError):
+        plan.make_plan(date(2026, 1, 1), date(2026, 1, 2), minutes_per_date=30, chunk_days=0)
+
+
+def test_cli_json_output(capsys: Any) -> None:
+    assert plan.main(["--window", "slice", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["fx_weekdays"] == 10
+
+
+# ---------- check_dag_runs.py ----------
+
+
+def _run(day: str, state: str, key: str = "execution_date") -> dict:
+    return {"dag_id": "medallion_daily_pipeline", key: f"{day}T00:00:00+00:00", "state": state}
+
+
+def test_report_sorts_dates_and_prints_resume_commands() -> None:
+    observed = [
+        _run("2026-01-01", "success"),
+        _run("2026-01-02", "failed"),
+        _run("2026-01-03", "failed", key="logical_date"),
+        _run("2026-01-04", "running"),
+    ]
+    report = runs.build_report(
+        observed, date(2026, 1, 1), date(2026, 1, 6), "dag", "airflow-scheduler"
+    )
+    assert report.success == ["2026-01-01"]
+    assert report.failed == ["2026-01-02", "2026-01-03"]
+    assert report.in_progress == ["2026-01-04"]
+    assert report.missing == ["2026-01-05", "2026-01-06"]
+    assert report.rerun_commands == [
+        "docker compose exec airflow-scheduler airflow dags backfill dag "
+        "--start-date 2026-01-02 --end-date 2026-01-03 --reset-dagruns -y",
+        "docker compose exec airflow-scheduler airflow dags backfill dag "
+        "--start-date 2026-01-05 --end-date 2026-01-06",
+    ]
+
+
+def test_a_later_success_beats_an_earlier_failure() -> None:
+    observed = [_run("2026-01-02", "failed"), _run("2026-01-02", "success")]
+    assert runs.state_by_day(observed) == {"2026-01-02": "success"}
+
+
+def test_cli_reads_saved_runs_and_exits_1_while_dates_are_left(tmp_path: Path, capsys: Any) -> None:
+    saved = tmp_path / "runs.json"
+    saved.write_text(json.dumps([_run("2026-01-01", "success")]), encoding="utf-8")
+    args = ["--start", "2026-01-01", "--end", "2026-01-02", "--runs-json", str(saved)]
+    assert runs.main(args) == 1
+    assert "missing" in capsys.readouterr().out
+    assert (
+        runs.main(["--start", "2026-01-01", "--end", "2026-01-01", "--runs-json", str(saved)]) == 0
+    )
