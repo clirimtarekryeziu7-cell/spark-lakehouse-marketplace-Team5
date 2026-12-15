@@ -2,8 +2,11 @@
 """Read-only check of which dates in a range the medallion DAG has run, failed or missed.
 
 It asks Airflow for the DAG's runs (`airflow dags list-runs -o json`, inside the scheduler
-container), groups them by logical date, and prints the dates to re-run as ready backfill
-commands. Nothing is triggered or changed. Standard library only.
+container), groups them by logical date, and prints one backfill command that finishes the
+range. Later dates depend on earlier ones (weekend `fx_rates` are forward-filled from Friday,
+SCD2 history and Gold marts build on the dates before them), so the command re-runs everything
+from the first failed or missing date onward, in date order, finished dates included. Nothing
+is triggered or changed. Standard library only.
 """
 
 from __future__ import annotations
@@ -31,6 +34,9 @@ class RunReport:
     failed: list[str] = field(default_factory=list)
     in_progress: list[str] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
+    first_problem: str | None = None
+    # Finished dates after the first problem: they may have used its missing or wrong data.
+    redo_after_problem: list[str] = field(default_factory=list)
     rerun_commands: list[str] = field(default_factory=list)
 
 
@@ -78,13 +84,16 @@ def build_report(runs: Sequence[dict], start: date, end: date, dag: str, service
         else:
             report.missing.append(text)
         day += timedelta(1)
-    base = f"docker compose exec {service} airflow dags backfill {dag}"
-    for first, last in ranges(report.failed):
+    problems = report.failed + report.missing
+    if problems:
+        report.first_problem = min(problems)
+        report.redo_after_problem = [d for d in report.success if d > report.first_problem]
+    if problems and not report.in_progress:
+        # One range in date order; --reset-dagruns re-runs the finished dates inside it too.
         report.rerun_commands.append(
-            f"{base} --start-date {first} --end-date {last} --reset-dagruns -y"
+            f"docker compose exec {service} airflow dags backfill {dag} "
+            f"--start-date {report.first_problem} --end-date {report.end} --reset-dagruns -y"
         )
-    for first, last in ranges(report.missing):
-        report.rerun_commands.append(f"{base} --start-date {first} --end-date {last}")
     return report
 
 
@@ -123,12 +132,37 @@ def format_report(report: RunReport) -> str:
         show("in progress", report.in_progress),
         show("missing", report.missing),
     ]
-    if report.rerun_commands:
-        lines += ["", "To finish the range (failed dates are reset, missing ones are new):"]
+    if report.in_progress:
+        lines += [
+            "",
+            "Dates are still running or queued: wait for them, then run this check again.",
+        ]
+    elif report.rerun_commands:
+        lines += ["", f"First failed or missing date: {report.first_problem}."]
+        if report.redo_after_problem:
+            spans = ", ".join(
+                a if a == b else f"{a}..{b}" for a, b in ranges(report.redo_after_problem)
+            )
+            lines.append(
+                f"{len(report.redo_after_problem)} finished date(s) after it are redone too, "
+                f"because they may have used its data: {spans}"
+            )
+        lines += ["To finish the range, in date order:"]
         lines += [f"  {c}" for c in report.rerun_commands]
     else:
         lines.append("All dates succeeded. Now check counts and DQ results (see the checklist).")
     return "\n".join(lines)
+
+
+def read_runs_file(path: Path) -> list[dict]:
+    """Saved list-runs output; PowerShell 5 `>` writes UTF-16, and log lines may come first."""
+    raw = path.read_bytes()
+    encoding = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+    text = raw.decode(encoding)
+    runs = json.loads(text[text.find("[") :] if "[" in text else text)
+    if not isinstance(runs, list):
+        raise ValueError("expected a JSON list of runs")
+    return runs
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -151,7 +185,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("error: end date is before start date", file=sys.stderr)
         return 2
     if args.runs_json:
-        runs = json.loads(args.runs_json.read_text(encoding="utf-8"))
+        try:
+            runs = read_runs_file(args.runs_json)
+        except (OSError, UnicodeError, ValueError) as exc:  # JSONDecodeError is a ValueError
+            print(f"error: cannot read {args.runs_json}: {exc}", file=sys.stderr)
+            return 2
     else:
         runs, error = fetch_runs(args.project_root.resolve(), args.dag, args.service)
         if error:

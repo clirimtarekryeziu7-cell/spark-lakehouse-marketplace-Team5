@@ -68,7 +68,14 @@ def test_holdout_plan_warns_to_run_on_top_of_the_200_days() -> None:
     start, end = plan.WINDOWS["holdout"]
     notes = " ".join(plan.make_plan(start, end, minutes_per_date=30, chunk_days=7).notes)
     assert "on top of the finished 200 days" in notes
-    assert "No survey wave" in notes
+    assert "still rebuild for every date" in notes  # HR Gold is not a no-op after the waves
+
+
+def test_hr_gold_is_a_no_op_only_before_the_first_wave() -> None:
+    before = plan.make_plan(date(2026, 1, 1), date(2026, 1, 8), minutes_per_date=30, chunk_days=7)
+    assert "should be no-ops" in " ".join(before.notes)
+    after = plan.make_plan(date(2026, 3, 1), date(2026, 3, 7), minutes_per_date=30, chunk_days=7)
+    assert "no-ops" not in " ".join(after.notes)
 
 
 def test_bad_ranges_are_refused(capsys: Any) -> None:
@@ -76,6 +83,14 @@ def test_bad_ranges_are_refused(capsys: Any) -> None:
     assert "before start" in capsys.readouterr().err
     with pytest.raises(ValueError):
         plan.make_plan(date(2026, 1, 1), date(2026, 1, 2), minutes_per_date=30, chunk_days=0)
+
+
+def test_bad_options_are_refused(capsys: Any) -> None:
+    with pytest.raises(SystemExit):
+        plan.main(["--window", "dev", "--end", "2026-02-01"])
+    assert "--end only works with --start" in capsys.readouterr().err
+    assert plan.main(["--window", "slice", "--minutes-per-date", "-5"]) == 2
+    assert "more than 0" in capsys.readouterr().err
 
 
 def test_cli_json_output(capsys: Any) -> None:
@@ -90,7 +105,7 @@ def _run(day: str, state: str, key: str = "execution_date") -> dict:
     return {"dag_id": "medallion_daily_pipeline", key: f"{day}T00:00:00+00:00", "state": state}
 
 
-def test_report_sorts_dates_and_prints_resume_commands() -> None:
+def test_report_sorts_dates_and_waits_while_runs_are_in_progress() -> None:
     observed = [
         _run("2026-01-01", "success"),
         _run("2026-01-02", "failed"),
@@ -104,12 +119,40 @@ def test_report_sorts_dates_and_prints_resume_commands() -> None:
     assert report.failed == ["2026-01-02", "2026-01-03"]
     assert report.in_progress == ["2026-01-04"]
     assert report.missing == ["2026-01-05", "2026-01-06"]
+    assert report.rerun_commands == []  # never start a backfill next to a running one
+    assert "wait for them" in runs.format_report(report)
+
+
+def test_failed_friday_redoes_the_weekend_after_it() -> None:
+    # Fri 2026-01-02 failed; Sat and Sun succeeded with Thursday's forward-filled FX rates.
+    observed = [
+        _run("2026-01-01", "success"),
+        _run("2026-01-02", "failed"),
+        _run("2026-01-03", "success"),
+        _run("2026-01-04", "success"),
+    ]
+    report = runs.build_report(
+        observed, date(2026, 1, 1), date(2026, 1, 5), "dag", "airflow-scheduler"
+    )
+    assert report.first_problem == "2026-01-02"
+    assert report.redo_after_problem == ["2026-01-03", "2026-01-04"]
     assert report.rerun_commands == [
         "docker compose exec airflow-scheduler airflow dags backfill dag "
-        "--start-date 2026-01-02 --end-date 2026-01-03 --reset-dagruns -y",
-        "docker compose exec airflow-scheduler airflow dags backfill dag "
-        "--start-date 2026-01-05 --end-date 2026-01-06",
+        "--start-date 2026-01-02 --end-date 2026-01-05 --reset-dagruns -y"
     ]
+    text = runs.format_report(report)
+    assert "2 finished date(s) after it are redone too" in text
+    assert "2026-01-03..2026-01-04" in text
+
+
+def test_a_missing_date_also_redoes_the_dates_after_it() -> None:
+    observed = [_run("2026-01-01", "success"), _run("2026-01-03", "success")]
+    report = runs.build_report(observed, date(2026, 1, 1), date(2026, 1, 3), "dag", "svc")
+    assert report.first_problem == "2026-01-02"
+    assert report.redo_after_problem == ["2026-01-03"]
+    assert report.rerun_commands[0].endswith(
+        "--start-date 2026-01-02 --end-date 2026-01-03 --reset-dagruns -y"
+    )
 
 
 def test_a_later_success_beats_an_earlier_failure() -> None:
@@ -126,3 +169,19 @@ def test_cli_reads_saved_runs_and_exits_1_while_dates_are_left(tmp_path: Path, c
     assert (
         runs.main(["--start", "2026-01-01", "--end", "2026-01-01", "--runs-json", str(saved)]) == 0
     )
+
+
+def test_runs_saved_by_powershell_5_are_read(tmp_path: Path, capsys: Any) -> None:
+    saved = tmp_path / "runs.json"
+    # PowerShell 5 `>` writes UTF-16 with a BOM, and log lines can come before the JSON.
+    text = "INFO some log line\n" + json.dumps([_run("2026-01-01", "success")])
+    saved.write_text(text, encoding="utf-16")
+    assert (
+        runs.main(["--start", "2026-01-01", "--end", "2026-01-01", "--runs-json", str(saved)]) == 0
+    )
+    broken = tmp_path / "broken.json"
+    broken.write_text("not json", encoding="utf-8")
+    assert (
+        runs.main(["--start", "2026-01-01", "--end", "2026-01-01", "--runs-json", str(broken)]) == 2
+    )
+    assert "cannot read" in capsys.readouterr().err

@@ -33,7 +33,7 @@ A backfill runs the DAG once per date, one date after another. On a laptop that 
    python /path/to/plugins/dq-and-airflow-ops/skills/airflow-backfill-planner/scripts/check_dag_runs.py --start 2026-01-01 --end 2026-01-14
    ```
 
-   It lists the successful, failed, running and missing dates, and prints the commands that finish the range: `--reset-dagruns -y` for failed dates, a plain backfill for missing ones. Exit status `1` while anything is left.
+   It lists the successful, failed, running and missing dates, and prints one command that finishes the range: it re-runs everything from the first failed or missing date to the end, in date order, with `--reset-dagruns -y`. Finished dates after a problem are redone too, because later dates depend on earlier ones (weekend FX is forward-filled from Friday). It names those dates; while dates are still running it only tells you to wait. Exit status `1` while anything is left.
 
 4. **Verify the result** (checklist §3): row counts against `docs/SANITY_CHECKS.md`, no `FAIL` in `dq_audit_results` for the range, and one re-run of a finished date that changes nothing.
 

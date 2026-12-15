@@ -79,6 +79,8 @@ def make_plan(
 ) -> Plan:
     if end < start:
         raise ValueError("end date is before start date")
+    if minutes_per_date <= 0:
+        raise ValueError("minutes per date must be more than 0")
     if chunk_days < 1:
         raise ValueError("chunk size must be at least 1 day")
     all_days = days(start, end)
@@ -100,8 +102,17 @@ def make_plan(
             "Holdout dates: run them on top of the finished 200 days, never in an empty "
             "lakehouse (Silver history and survey waves come from the dev window)."
         )
-    if not any(is_survey_date(d) for d in all_days):
-        notes.append("No survey wave in this range: survey and HR Gold jobs should be no-ops.")
+    first_wave = SURVEY_WAVES[0][0]
+    if end < first_wave:
+        notes.append(
+            "Before the first survey wave: survey Silver and the HR Gold jobs have nothing to "
+            "build yet, so they should be no-ops."
+        )
+    elif not any(is_survey_date(d) for d in all_days):
+        notes.append(
+            "No survey wave in this range: survey Silver gets nothing new, but the HR Gold jobs "
+            "still rebuild for every date (attrition and churn labels change as dates pass)."
+        )
     return Plan(
         start=start.isoformat(),
         end=end.isoformat(),
@@ -162,6 +173,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.window and args.end is not None:
+        parser.error("--end only works with --start; a --window sets its own dates")
     if args.window:
         start, end = WINDOWS[args.window]
     elif args.end is None:

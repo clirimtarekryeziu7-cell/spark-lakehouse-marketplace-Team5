@@ -32,7 +32,7 @@ Survey waves: 2026-01-09 – 01-16 and 2026-02-20 – 02-27.
 ## 3. After each chunk
 
 - [ ] `check_dag_runs.py` shows every date in the chunk as success.
-- [ ] Failed date: read the failed task's log first. A DQ gate failure is a data problem, not a hiccup: fix it, then re-run with `--reset-dagruns -y`.
+- [ ] Failed date: read the failed task's log first. A DQ gate failure is a data problem, not a hiccup: fix it, then re-run from that date to the end of the chunk with `--reset-dagruns -y` (the command `check_dag_runs.py` prints). Re-running only the failed date leaves later dates wrong: a Saturday and Sunday after a failed Friday used Thursday's FX rates.
 - [ ] Row counts match `docs/SANITY_CHECKS.md` for the dates done so far (Bronze totals, Silver counts per domain).
 - [ ] `dq_audit_results` has results for every table and date in the chunk, and no `FAIL`.
 - [ ] Re-run one finished date. Every table and `dq_audit_results` keep the same counts (idempotency).
