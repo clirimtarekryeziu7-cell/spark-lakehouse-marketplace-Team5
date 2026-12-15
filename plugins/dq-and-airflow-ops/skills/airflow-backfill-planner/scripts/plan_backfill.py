@@ -142,6 +142,10 @@ def format_plan(plan: Plan, minutes_per_date: float) -> str:
         "",
         "Re-run one finished date (replaces it, never duplicates):",
         f"  {plan.rerun_one_date}",
+        "",
+        "A backfill stops at a failed date, and each date's dq_silver_gate waits for the",
+        "date before it. Fix the cause, then run check_dag_runs.py: it prints the dates to",
+        "re-run. Never add --continue-on-failures (Gold would quietly miss the failed date).",
     ]
     lines += [f"Note: {n}" for n in plan.notes]
     return "\n".join(lines)

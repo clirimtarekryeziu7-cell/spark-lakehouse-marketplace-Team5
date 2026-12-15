@@ -2,11 +2,15 @@
 """Read-only check of which dates in a range the medallion DAG has run, failed or missed.
 
 It asks Airflow for the DAG's runs (`airflow dags list-runs -o json`, inside the scheduler
-container), groups them by logical date, and prints one backfill command that finishes the
-range. Later dates depend on earlier ones (weekend `fx_rates` are forward-filled from Friday,
-SCD2 history and Gold marts build on the dates before them), so the command re-runs everything
-from the first failed or missing date onward, in date order, finished dates included. Nothing
-is triggered or changed. Standard library only.
+container), groups them by logical date, and prints the backfill commands that finish the range,
+in date order, with an estimate of their run time.
+
+What a failed or missing date makes wrong: Bronze, Silver facts and Gold are per date or rebuilt
+from all dates on every run (SCD2, Gold marts), so they heal when the date is re-run. The one
+thing a date hands to the next is the forward-filled `fx_rates`: a weekend (or holiday) takes the
+last weekday's rate. So each failed or missing weekday is re-run together with the finished weekend
+dates right after it, even past `--end`. Only Airflow runs are seen: dates loaded another way (for
+example a range runner) show as missing. Nothing is triggered or changed. Standard library only.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ from pathlib import Path
 
 DEFAULT_DAG = "medallion_daily_pipeline"
 DEFAULT_SERVICE = "airflow-scheduler"
+DEFAULT_MINUTES_PER_DATE = 30.0
 # If a date has several runs, the most decisive state wins.
 STATE_ORDER = ("success", "running", "queued", "failed")
 
@@ -35,8 +40,12 @@ class RunReport:
     in_progress: list[str] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
     first_problem: str | None = None
-    # Finished dates after the first problem: they may have used its missing or wrong data.
+    # Finished non-weekday dates after a problem date: they forward-filled its FX rates.
     redo_after_problem: list[str] = field(default_factory=list)
+    # Dates after --end that took FX from a problem date at the end of the range.
+    redo_after_end: list[str] = field(default_factory=list)
+    redo_dates: int = 0
+    estimated_hours: float = 0.0
     rerun_commands: list[str] = field(default_factory=list)
 
 
@@ -69,7 +78,30 @@ def ranges(days: Sequence[str]) -> list[tuple[str, str]]:
     return out
 
 
-def build_report(runs: Sequence[dict], start: date, end: date, dag: str, service: str) -> RunReport:
+def show_ranges(days: Sequence[str]) -> str:
+    return ", ".join(a if a == b else f"{a}..{b}" for a, b in ranges(days)) or "none"
+
+
+def carried_over(problem: str, states: dict[str, str]) -> list[str]:
+    """Finished weekend dates right after `problem`: they forward-filled its FX rates."""
+    out, day = [], date.fromisoformat(problem)
+    if day.weekday() >= 5:
+        return out  # a weekend date has no rate of its own: the next days take Friday's
+    day += timedelta(1)
+    while day.weekday() >= 5 and states.get(day.isoformat()) == "success":
+        out.append(day.isoformat())
+        day += timedelta(1)
+    return out
+
+
+def build_report(
+    runs: Sequence[dict],
+    start: date,
+    end: date,
+    dag: str,
+    service: str,
+    minutes_per_date: float = DEFAULT_MINUTES_PER_DATE,
+) -> RunReport:
     states = state_by_day(runs)
     report = RunReport(start.isoformat(), end.isoformat())
     day = start
@@ -84,17 +116,42 @@ def build_report(runs: Sequence[dict], start: date, end: date, dag: str, service
         else:
             report.missing.append(text)
         day += timedelta(1)
-    problems = report.failed + report.missing
-    if problems:
-        report.first_problem = min(problems)
-        report.redo_after_problem = [d for d in report.success if d > report.first_problem]
-    if problems and not report.in_progress:
-        # One range in date order; --reset-dagruns re-runs the finished dates inside it too.
+    problems = sorted(report.failed + report.missing)
+    if not problems:
+        return report
+    report.first_problem = problems[0]
+    carry = sorted({d for p in problems for d in carried_over(p, states)} - set(problems))
+    report.redo_after_problem = [d for d in carry if d <= report.end]
+    report.redo_after_end = [d for d in carry if d > report.end]
+    redo = sorted(set(problems) | set(carry))
+    report.redo_dates = len(redo)
+    report.estimated_hours = round(len(redo) * minutes_per_date / 60, 1)
+    if report.in_progress:
+        return report  # never start a backfill next to a running one
+    base = f"docker compose exec {service} airflow dags backfill {dag}"
+    for first, last in ranges(redo):
+        # --reset-dagruns re-runs failed and finished dates in the range; missing ones are new.
         report.rerun_commands.append(
-            f"docker compose exec {service} airflow dags backfill {dag} "
-            f"--start-date {report.first_problem} --end-date {report.end} --reset-dagruns -y"
+            f"{base} --start-date {first} --end-date {last} --reset-dagruns -y"
         )
     return report
+
+
+def parse_runs(text: str) -> list[dict]:
+    """The JSON list in list-runs output, skipping log lines (Airflow's own start with `[` too)."""
+    lines = text.splitlines()
+    for number, line in enumerate(lines):
+        if not line.lstrip().startswith("["):
+            continue
+        try:
+            runs = json.loads("\n".join(lines[number:]))
+        except json.JSONDecodeError:
+            continue
+        if isinstance(runs, list):
+            return runs
+    if not text.strip():
+        return []
+    raise ValueError("no JSON list of runs found")
 
 
 def fetch_runs(project_root: Path, dag: str, service: str) -> tuple[list[dict], str]:
@@ -113,17 +170,15 @@ def fetch_runs(project_root: Path, dag: str, service: str) -> tuple[list[dict], 
     if proc.returncode != 0:
         last = (proc.stderr or proc.stdout).strip().splitlines()[-1:] or ["unknown error"]
         return [], f"airflow list-runs failed: {last[0][:300]}"
-    text = proc.stdout[proc.stdout.find("[") :] if "[" in proc.stdout else "[]"
     try:
-        return json.loads(text), ""
-    except json.JSONDecodeError:
+        return parse_runs(proc.stdout), ""
+    except ValueError:
         return [], "could not read the JSON from airflow list-runs"
 
 
-def format_report(report: RunReport) -> str:
+def format_report(report: RunReport, minutes_per_date: float = DEFAULT_MINUTES_PER_DATE) -> str:
     def show(name: str, days: list[str]) -> str:
-        spans = ", ".join(a if a == b else f"{a}..{b}" for a, b in ranges(days)) or "none"
-        return f"  {name:<12}{len(days):>4}  {spans}"
+        return f"  {name:<12}{len(days):>4}  {show_ranges(days)}"
 
     lines = [
         f"DAG runs {report.start} .. {report.end}",
@@ -136,33 +191,46 @@ def format_report(report: RunReport) -> str:
         lines += [
             "",
             "Dates are still running or queued: wait for them, then run this check again.",
+            "If one stays queued, an earlier date failed: dq_silver_gate waits until the previous",
+            "date passed it (depends_on_past). Fix and re-run that date first.",
         ]
     elif report.rerun_commands:
         lines += ["", f"First failed or missing date: {report.first_problem}."]
         if report.redo_after_problem:
-            spans = ", ".join(
-                a if a == b else f"{a}..{b}" for a, b in ranges(report.redo_after_problem)
-            )
             lines.append(
-                f"{len(report.redo_after_problem)} finished date(s) after it are redone too, "
-                f"because they may have used its data: {spans}"
+                f"Redone too, because they forward-filled its FX rates: "
+                f"{show_ranges(report.redo_after_problem)}"
             )
-        lines += ["To finish the range, in date order:"]
+        if report.redo_after_end:
+            lines.append(
+                f"Also after --end, for the same reason: {show_ranges(report.redo_after_end)}"
+            )
+        lines += [
+            f"To finish, in date order ({report.redo_dates} date(s), about "
+            f"{report.estimated_hours:g} h at {minutes_per_date:g} min per date):"
+        ]
         lines += [f"  {c}" for c in report.rerun_commands]
+        lines += [
+            "Read the failed task's log and fix the cause first: a DQ failure fails again on the",
+            "same data. Never add --continue-on-failures.",
+        ]
     else:
         lines.append("All dates succeeded. Now check counts and DQ results (see the checklist).")
     return "\n".join(lines)
 
 
 def read_runs_file(path: Path) -> list[dict]:
-    """Saved list-runs output; PowerShell 5 `>` writes UTF-16, and log lines may come first."""
+    """Saved list-runs output; PowerShell 5 `>` writes UTF-16."""
     raw = path.read_bytes()
     encoding = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
-    text = raw.decode(encoding)
-    runs = json.loads(text[text.find("[") :] if "[" in text else text)
-    if not isinstance(runs, list):
-        raise ValueError("expected a JSON list of runs")
-    return runs
+    return parse_runs(raw.decode(encoding))
+
+
+def positive_minutes(text: str) -> float:
+    value = float(text)
+    if value <= 0:
+        raise argparse.ArgumentTypeError("must be more than 0")
+    return value
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -172,6 +240,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--project-root", type=Path, default=Path("."), help="starter checkout")
     parser.add_argument("--dag", default=DEFAULT_DAG, help="DAG id")
     parser.add_argument("--service", default=DEFAULT_SERVICE, help="compose service with Airflow")
+    parser.add_argument(
+        "--minutes-per-date",
+        type=positive_minutes,
+        default=DEFAULT_MINUTES_PER_DATE,
+        help="your measured minutes for one date, for the estimate (default 30)",
+    )
     parser.add_argument(
         "--runs-json", type=Path, help="read saved `airflow dags list-runs -o json` output instead"
     )
@@ -195,8 +269,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         if error:
             print(f"error: {error}", file=sys.stderr)
             return 2
-    report = build_report(runs, args.start, args.end, args.dag, args.service)
-    print(json.dumps(asdict(report), indent=2) if args.json else format_report(report))
+    report = build_report(runs, args.start, args.end, args.dag, args.service, args.minutes_per_date)
+    print(
+        json.dumps(asdict(report), indent=2)
+        if args.json
+        else format_report(report, args.minutes_per_date)
+    )
     return 0 if not (report.failed or report.missing or report.in_progress) else 1
 
 
