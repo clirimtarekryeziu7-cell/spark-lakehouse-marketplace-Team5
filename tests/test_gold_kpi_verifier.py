@@ -207,3 +207,107 @@ def test_missing_kpis_fail(duckdb: Any, tmp_path: Path, monkeypatch: Any) -> Non
     assert status["gold_project_profitability.gross_margin_pct_filled"] == "FAIL"
     assert status["gold_hr_enps_analytics.enps_filled"] == "FAIL"
     assert status["gold_hr_enps_analytics.not_empty"] == "PASS"
+
+
+def test_summary_that_disagrees_with_the_monthly_mart_fails(
+    duckdb: Any, tmp_path: Path, monkeypatch: Any
+) -> None:
+    _lakehouse(duckdb, tmp_path, labor_jan=160.0)
+    # The monthly rows give P1 net revenue 1,300, 17 hours and 240 labour; P2 has no monthly rows.
+    _table(
+        duckdb,
+        tmp_path,
+        "gold/gold_project_profitability_summary",
+        "SELECT * FROM (VALUES ('P1', 1300.0, 17.0, 240.0, 10000.0, 2.4), "
+        "('P2', 50.0, 0.0, 0.0, 0.0, NULL)) t(project_id, net_revenue_eur, billable_hours, "
+        "labor_cost_eur, budget_eur, budget_utilization_pct)",
+    )
+    status = _run(tmp_path, monkeypatch)
+    assert status["gold_project_profitability_summary.summary_matches_monthly"] == "FAIL"
+    assert status["gold_project_profitability_summary.summary_budget_utilization_formula"] == "PASS"
+
+
+def test_client_engagement_counts_and_latency_are_checked(
+    duckdb: Any, tmp_path: Path, monkeypatch: Any
+) -> None:
+    _table(
+        duckdb,
+        tmp_path,
+        "silver/silver_crm_events",
+        "SELECT * FROM (VALUES ('e1'), ('e2'), ('e3')) t(event_id)",
+    )
+    _table(
+        duckdb,
+        tmp_path,
+        "gold/gold_client_engagement",
+        "SELECT * FROM (VALUES "
+        "('C1', 'Gold', 'api_call', DATE '2026-01-01', 2, 120.0, 200.0, 2, 1, 0), "
+        "('C1', 'Gold', 'support_ticket', DATE '2026-01-01', 1, 0.0, NULL, 0, 0, 2)) "
+        "t(client_id, client_tier, event_type, event_date, event_count, avg_api_latency_ms, "
+        "p95_api_latency_ms, latency_sample_count, rate_limited_count, critical_ticket_count)",
+    )
+    status = _run(tmp_path, monkeypatch)
+    assert status["gold_client_engagement.events_match_silver"] == "PASS"
+    assert status["gold_client_engagement.latency_only_for_api_calls"] == "FAIL"  # 0.0, not NULL
+    assert status["gold_client_engagement.counts_within_events"] == "FAIL"  # 2 critical of 1
+
+
+def test_attrition_rate_stored_as_percent_fails(
+    duckdb: Any, tmp_path: Path, monkeypatch: Any
+) -> None:
+    _table(
+        duckdb,
+        tmp_path,
+        "gold/gold_hr_attrition",
+        "SELECT * FROM (VALUES ('Data', 'Onsite', 'below_0.90', 2, 18, 3, 0, 16.67, 0.0, 16.67)) "
+        "t(department, work_mode, compa_ratio_bucket, survey_wave, headcount, "
+        "voluntary_terminations, involuntary_terminations, voluntary_attrition_rate, "
+        "involuntary_attrition_rate, total_attrition_rate)",
+    )
+    status = _run(tmp_path, monkeypatch)
+    assert status["gold_hr_attrition.attrition_rate_formula"] == "FAIL"
+    assert status["gold_hr_attrition.terminations_within_headcount"] == "PASS"
+
+
+def test_survey_comments_that_identify_people_fail(
+    duckdb: Any, tmp_path: Path, monkeypatch: Any
+) -> None:
+    _table(
+        duckdb,
+        tmp_path,
+        "gold/gold_survey_comments",
+        "SELECT * FROM (VALUES "
+        "('c1', 'E0001', 1, true, 'Data', 'Senior', NULL, 'Q01', NULL, 9, 'Great team'), "
+        "('c2', 'E0002', 1, false, 'Data', 'Junior', 'Remote', 'Q02', 'Promoter', 4, ' ')) "
+        "t(comment_id, emp_id, survey_wave, attributes_suppressed, department, seniority_level, "
+        "work_mode, "
+        "question_id, enps_category, numeric_score, comment_text)",
+    )
+    status = _run(tmp_path, monkeypatch)
+    for check in (
+        "only_documented_columns",
+        "visible_groups_of_5",
+        "suppressed_rows_hide_attributes",
+        "hidden_category_hides_score",
+        "comment_text_filled",
+    ):
+        assert status[f"gold_survey_comments.{check}"] == "FAIL", check
+    assert status["gold_survey_comments.grain_unique"] == "PASS"
+
+
+def test_survey_comments_with_documented_columns_and_groups_of_5_pass(
+    duckdb: Any, tmp_path: Path, monkeypatch: Any
+) -> None:
+    _table(
+        duckdb,
+        tmp_path,
+        "gold/gold_survey_comments",
+        "SELECT 'c' || i AS comment_id, 1 AS survey_wave, 'Data' AS department, "
+        "'Senior' AS seniority_level, 'Remote' AS work_mode, false AS attributes_suppressed, "
+        "'Q02' AS question_id, 'Growth' AS dimension, 7 AS numeric_score, "
+        "'Promoter' AS enps_category, 'text ' || i AS comment_text, "
+        "TIMESTAMP '2026-12-15 00:00:00' AS _gold_updated_at FROM range(5) t(i)",
+    )
+    status = _run(tmp_path, monkeypatch)
+    assert status["gold_survey_comments.only_documented_columns"] == "PASS"
+    assert status["gold_survey_comments.visible_groups_of_5"] == "PASS"

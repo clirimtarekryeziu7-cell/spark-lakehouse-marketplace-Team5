@@ -91,15 +91,41 @@ def grain_checks(table: str, grain: tuple[str, ...]) -> list[Check]:
 
 
 PROJECTS = "gold/gold_project_profitability"
+SUMMARY = "gold/gold_project_profitability_summary"
 DEPARTMENTS = "gold/gold_department_finance"
 CLIENTS = "gold/gold_client_engagement"
 ENPS = "gold/gold_hr_enps_analytics"
 CHURN = "gold/gold_employee_churn_features"
+ATTRITION = "gold/gold_hr_attrition"
+COMMENTS = "gold/gold_survey_comments"
+# Tables a check compares its mart with (`uses`): Silver, and the monthly mart for the summary.
 SILVER = {
     "invoices": "silver/silver_invoices",
     "expenses": "silver/silver_expenses",
     "timesheets": "silver/silver_timesheets",
+    "crm_events": "silver/silver_crm_events",
+    "monthly": PROJECTS,
 }
+# Rates the HR marts round to 4 decimals.
+RATE_TOLERANCE = 0.0001
+# The only columns gold_survey_comments may have (architecture §2.3). An allow-list, so any new
+# column next to the free text (emp_id, survey_date, manager_id, ...) is caught.
+COMMENT_COLUMNS = (
+    "comment_id",
+    "survey_wave",
+    "department",
+    "seniority_level",
+    "work_mode",
+    "attributes_suppressed",
+    "question_id",
+    "dimension",
+    "numeric_score",
+    "enps_category",
+    "comment_text",
+    "_gold_updated_at",
+)
+# Smallest group of people whose comments may share the visible attributes.
+MIN_COMMENT_GROUP = 5
 
 CHECKS: tuple[Check, ...] = (
     # --- gold_project_profitability (SANITY_CHECKS §2.2, §2.3) ---
@@ -189,6 +215,34 @@ CHECKS: tuple[Check, ...] = (
         columns=("project_id", "billable_hours"),
         uses=("timesheets",),
     ),
+    # --- gold_project_profitability_summary (one row per project over all months) ---
+    *grain_checks(SUMMARY, ("project_id",)),
+    Check(
+        SUMMARY,
+        "summary_matches_monthly",
+        "per project, net revenue, billable hours and labour cost = the sums of its monthly rows",
+        "SELECT COUNT(*) FROM {t} s FULL JOIN (SELECT project_id, SUM(net_revenue_eur) AS r, "
+        "SUM(billable_hours) AS h, SUM(labor_cost_eur) AS c FROM {monthly} GROUP BY project_id) m "
+        "USING (project_id) WHERE "
+        + " OR ".join(
+            _diff(a, b)
+            for a, b in (
+                ("s.net_revenue_eur", "m.r"),
+                ("s.billable_hours", "m.h"),
+                ("s.labor_cost_eur", "m.c"),
+            )
+        ),
+        columns=("project_id", "net_revenue_eur", "billable_hours", "labor_cost_eur"),
+        uses=("monthly",),
+    ),
+    Check(
+        SUMMARY,
+        "summary_budget_utilization_formula",
+        "budget_utilization_pct = labor_cost_eur / budget_eur × 100 where budget_eur > 0",
+        "SELECT COUNT(*) FROM {t} WHERE budget_eur > 0 AND "
+        + _diff("budget_utilization_pct", "labor_cost_eur / budget_eur * 100"),
+        columns=("budget_utilization_pct", "labor_cost_eur", "budget_eur"),
+    ),
     # --- gold_department_finance ---
     *grain_checks(DEPARTMENTS, ("department", "category", "year_month")),
     Check(
@@ -221,6 +275,39 @@ CHECKS: tuple[Check, ...] = (
     ),
     # --- gold_client_engagement ---
     *grain_checks(CLIENTS, ("client_id", "client_tier", "event_type", "event_date")),
+    Check(
+        CLIENTS,
+        "events_match_silver",
+        "SUM(event_count) = silver_crm_events rows (every event counted once)",
+        "SELECT CASE WHEN (SELECT COUNT(*) FROM {crm_events}) "
+        "<> COALESCE((SELECT SUM(event_count) FROM {t}), 0) THEN 1 ELSE 0 END",
+        columns=("event_count",),
+        uses=("crm_events",),
+    ),
+    Check(
+        CLIENTS,
+        "counts_within_events",
+        "event_count > 0; latency samples, rate-limited and critical-ticket counts <= event_count",
+        "SELECT COUNT(*) FROM {t} WHERE event_count <= 0 "
+        "OR COALESCE(latency_sample_count, 0) > event_count "
+        "OR COALESCE(rate_limited_count, 0) > event_count "
+        "OR COALESCE(critical_ticket_count, 0) > event_count",
+        columns=(
+            "event_count",
+            "latency_sample_count",
+            "rate_limited_count",
+            "critical_ticket_count",
+        ),
+    ),
+    Check(
+        CLIENTS,
+        "latency_only_for_api_calls",
+        "avg and p95 latency are NULL for every event type except api_call",
+        "SELECT COUNT(*) FROM {t} WHERE event_type <> 'api_call' "
+        "AND (avg_api_latency_ms IS NOT NULL OR p95_api_latency_ms IS NOT NULL)",
+        # Column names, not secrets: gitleaks reads "api_latency_ms" as an API key.
+        columns=("event_type", "avg_api_latency_ms", "p95_api_latency_ms"),  # gitleaks:allow
+    ),
     # --- gold_hr_enps_analytics (SANITY_CHECKS §2.1) ---
     *grain_checks(ENPS, ("department", "seniority_level", "work_mode", "survey_wave")),
     Check(
@@ -253,6 +340,83 @@ CHECKS: tuple[Check, ...] = (
         + _diff("enps_score", "(promoter_count - detractor_count) * 100.0 / respondent_count"),
         columns=("enps_score", "promoter_count", "detractor_count", "respondent_count"),
     ),
+    # --- gold_hr_attrition (terminations within 90 days of each wave) ---
+    *grain_checks(ATTRITION, ("department", "work_mode", "compa_ratio_bucket", "survey_wave")),
+    Check(
+        ATTRITION,
+        "terminations_within_headcount",
+        "headcount > 0 and voluntary + involuntary terminations <= headcount",
+        "SELECT COUNT(*) FROM {t} WHERE headcount <= 0 OR voluntary_terminations < 0 "
+        "OR involuntary_terminations < 0 "
+        "OR voluntary_terminations + involuntary_terminations > headcount",
+        columns=("headcount", "voluntary_terminations", "involuntary_terminations"),
+    ),
+    Check(
+        ATTRITION,
+        "attrition_rate_formula",
+        "voluntary, involuntary and total attrition rate = terminations / headcount (0 to 1)",
+        "SELECT COUNT(*) FROM {t} WHERE headcount > 0 AND ("
+        + " OR ".join(
+            f"ABS(COALESCE({rate}, -1) - ({count}) * 1.0 / headcount) > {RATE_TOLERANCE}"
+            for rate, count in (
+                ("voluntary_attrition_rate", "voluntary_terminations"),
+                ("involuntary_attrition_rate", "involuntary_terminations"),
+                ("total_attrition_rate", "voluntary_terminations + involuntary_terminations"),
+            )
+        )
+        + ")",
+        columns=(
+            "headcount",
+            "voluntary_terminations",
+            "involuntary_terminations",
+            "voluntary_attrition_rate",
+            "involuntary_attrition_rate",
+            "total_attrition_rate",
+        ),
+    ),
+    # --- gold_survey_comments (free text: privacy first) ---
+    *grain_checks(COMMENTS, ("comment_id",)),
+    Check(
+        COMMENTS,
+        "comment_text_filled",
+        "every row has a non-blank comment_text",
+        "SELECT COUNT(*) FROM {t} WHERE comment_text IS NULL OR TRIM(comment_text) = ''",
+        columns=("comment_text",),
+    ),
+    Check(
+        COMMENTS,
+        "only_documented_columns",
+        "no column beyond the 12 documented ones, so nothing next to the text identifies a person",
+        "SELECT COUNT(*) FROM (DESCRIBE SELECT * FROM {t}) WHERE column_name NOT IN ("
+        + ", ".join(f"'{c}'" for c in COMMENT_COLUMNS)
+        + ")",
+    ),
+    Check(
+        COMMENTS,
+        "visible_groups_of_5",
+        f"every group of rows with the same visible wave, department, seniority, work mode and "
+        f"eNPS category has at least {MIN_COMMENT_GROUP} rows (each person has at least one, so "
+        "fewer rows is always fewer people)",
+        "SELECT COUNT(*) FROM (SELECT 1 FROM {t} GROUP BY survey_wave, department, "
+        f"seniority_level, work_mode, enps_category HAVING COUNT(*) < {MIN_COMMENT_GROUP})",
+        columns=("survey_wave", "department", "seniority_level", "work_mode", "enps_category"),
+    ),
+    Check(
+        COMMENTS,
+        "suppressed_rows_hide_attributes",
+        "attributes_suppressed rows show no seniority_level or work_mode",
+        "SELECT COUNT(*) FROM {t} WHERE attributes_suppressed "
+        "AND (seniority_level IS NOT NULL OR work_mode IS NOT NULL)",
+        columns=("attributes_suppressed", "seniority_level", "work_mode"),
+    ),
+    Check(
+        COMMENTS,
+        "hidden_category_hides_score",
+        "where enps_category is NULL, the Q01 and OVERALL score is NULL too (it is the eNPS score)",
+        "SELECT COUNT(*) FROM {t} WHERE enps_category IS NULL "
+        "AND question_id IN ('Q01', 'OVERALL') AND numeric_score IS NOT NULL",
+        columns=("enps_category", "question_id", "numeric_score"),
+    ),
     # --- gold_employee_churn_features (SANITY_CHECKS §2.4) ---
     *grain_checks(CHURN, ("emp_id", "snapshot_wave")),
     Check(
@@ -282,6 +446,26 @@ HINTS: dict[str, list[str]] = {
     "gross_margin_pct_zero_guard": ["Return NULL when net revenue is 0 (SANITY_CHECKS §2.3)."],
     "enps_formula": ["Passives (7–8) count in the denominator (SANITY_CHECKS §2.1)."],
     "expenses_match_silver": ["Expense rows lost between Silver and Gold, or counted twice."],
+    "summary_matches_monthly": [
+        "The summary and the monthly mart were built from different Silver data: if the second "
+        "write failed, re-run the date.",
+    ],
+    "events_match_silver": ["CRM events lost or counted twice: check the grain and the date."],
+    "latency_only_for_api_calls": ["Latency belongs to api_call events only; others stay NULL."],
+    "attrition_rate_formula": ["Rates are terminations / headcount as a share (0–1), not %."],
+    "only_documented_columns": [
+        "A new column next to the free text can tie a comment to a person: drop it, or document "
+        "it and add it to COMMENT_COLUMNS.",
+    ],
+    "visible_groups_of_5": [
+        "A small group is visible: blank more attributes (architecture §2.3 suppression steps).",
+    ],
+    "suppressed_rows_hide_attributes": [
+        "Small groups must lose seniority and work mode first (architecture §2.3 privacy rules).",
+    ],
+    "hidden_category_hides_score": [
+        "The Q01/OVERALL score is the eNPS score: it gives a hidden category away.",
+    ],
 }
 
 # The probe runs where DuckDB is: inside the reporting container, or locally with --local.
