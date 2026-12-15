@@ -219,8 +219,12 @@ def build_checks() -> list[Check]:
             employees,
             "no_overlapping_versions",
             "validity intervals of one employee do not overlap (valid_to is inclusive)",
-            "SELECT COUNT(*) FROM {t} a JOIN {t} b ON a.emp_id = b.emp_id "
-            "AND a.valid_from < b.valid_from AND b.valid_from <= a.valid_to",
+            # Number each employee's versions by start date. A later-numbered version that starts
+            # before an earlier one ends overlaps it; two versions with the same start do too.
+            "WITH v AS (SELECT emp_id, valid_from, valid_to, ROW_NUMBER() OVER "
+            "(PARTITION BY emp_id ORDER BY valid_from, valid_to) AS n FROM {t}) "
+            "SELECT COUNT(*) FROM v a JOIN v b ON a.emp_id = b.emp_id AND a.n < b.n "
+            "AND b.valid_from <= a.valid_to",
             columns=("emp_id", "valid_from", "valid_to"),
         ),
         Check(
@@ -547,9 +551,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.container_lakehouse,
     )
     if error:
-        results = [CheckResult("lakehouse", "probe", "FAIL", "query the tables", detail=error)]
-    else:
-        results = interpret(lines)
+        # Nothing was checked, which is not the same as a check that failed.
+        print(f"Cannot check the lakehouse: {error}", file=sys.stderr)
+        return 2
+    results = interpret(lines)
     if args.json:
         print(json.dumps([asdict(r) for r in results], indent=2))
     else:

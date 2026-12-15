@@ -103,8 +103,22 @@ def test_interpret_reads_the_window_line() -> None:
     assert [r.status for r in skill.interpret(lines, [check])] == ["PASS"]
 
 
-def test_probe_failure_exits_with_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_probe_that_cannot_run_exits_with_two(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Exit 2 means nothing was checked, so a CI job can tell it from a failed check (1)."""
     monkeypatch.setattr(skill, "run_probe", lambda *a, **k: ([], "no docker"))
+    assert skill.main(["--project-root", str(tmp_path)]) == 2
+    captured = capsys.readouterr()
+    assert "Cannot check the lakehouse: no docker" in captured.err
+    assert "FAIL" not in captured.out
+
+
+def test_a_failed_check_still_exits_with_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broken = json.dumps({"table": "bronze/clients", "name": "row_count", "error": "boom"})
+    monkeypatch.setattr(skill, "run_probe", lambda *a, **k: ([broken], ""))
     assert skill.main(["--project-root", str(tmp_path)]) == 1
 
 
@@ -138,3 +152,24 @@ def test_queries_catch_silent_loss_and_duplicates(tmp_path: Path) -> None:
         ("FAIL", 1),
         ("FAIL", 1),
     ]
+
+
+def test_overlap_check_catches_equal_starts_but_not_adjacent_versions(tmp_path: Path) -> None:
+    duckdb = pytest.importorskip("duckdb")
+    folder = tmp_path / "silver/silver_employees_scd2"
+    folder.mkdir(parents=True)
+    versions = """
+        ('E1', DATE '2026-01-01', DATE '2026-01-31'),
+        ('E1', DATE '2026-02-01', DATE '2026-12-31'),  -- adjacent: fine
+        ('E2', DATE '2026-01-01', DATE '2026-03-31'),
+        ('E2', DATE '2026-01-01', DATE '2026-12-31'),  -- same start as the line above
+        ('E3', DATE '2026-01-01', DATE '2026-06-30'),
+        ('E3', DATE '2026-03-01', DATE '2026-12-31')   -- starts before the first one ends
+    """
+    duckdb.sql(
+        f"COPY (SELECT * FROM (VALUES {versions}) t(emp_id, valid_from, valid_to)) "
+        f"TO '{folder}/part.parquet' (FORMAT PARQUET)"
+    )
+    check = find("silver/silver_employees_scd2", "no_overlapping_versions")
+    [result] = _run_probe(tmp_path, [check])
+    assert (result.status, result.value) == ("FAIL", 2)  # E2 and E3; E1 is not counted

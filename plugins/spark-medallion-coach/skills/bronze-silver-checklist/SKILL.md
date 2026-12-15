@@ -33,7 +33,9 @@ table downstream may be wrong.
    - `--service` / `--container-lakehouse` if your compose service or mount path differs.
    - `--json` for a CI job or a PR comment.
 
-   Exit status is `1` when any check fails, `0` otherwise.
+   Exit status is `0` when no check fails, `1` when at least one does, and `2` when the lakehouse
+   could not be checked at all (no Docker, the `reporting` service is not running, or the probe
+   timed out). A `2` is not a pass: nothing was checked.
 
 3. **Read the result.** A missing Bronze dataset fails. A Silver table that is not built yet,
    and a count with no reference for the loaded window, show as `SKIP`. A `SKIP` is not a
