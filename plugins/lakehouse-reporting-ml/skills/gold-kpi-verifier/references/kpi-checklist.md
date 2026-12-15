@@ -44,7 +44,8 @@ Definitions follow `docs/SANITY_CHECKS.md` §2. Amounts and percentages count as
 | `terminations_within_headcount` | headcount > 0, leavers ≤ headcount | leavers counted from outside the wave's population |
 | `attrition_rate_formula` | each rate = its terminations / headcount, as a share 0–1 | rate stored as a percentage, or total ≠ voluntary + involuntary |
 | `comment_text_filled` | every row has text | blank comments not filtered out |
-| `no_identifying_columns` | no `emp_id`, `survey_id`, `survey_date` | a column that ties the free text to a person |
+| `only_documented_columns` | only the 12 documented columns (an allow-list) | a new column (`emp_id`, `survey_date`, `manager_id`, …) that can tie the free text to a person |
+| `visible_groups_of_5` | every group of rows with the same visible wave, department, seniority, work mode and category has ≥ 5 rows | a small group left visible; fewer than 5 rows always means fewer than 5 people |
 | `suppressed_rows_hide_attributes` | suppressed rows show no seniority or work mode | the small-group rule flags rows without blanking them |
 | `hidden_category_hides_score` | NULL `enps_category` ⇒ NULL Q01/OVERALL score | the score gives the hidden category away |
 | `compa_ratio_formula` | `hourly_rate_eur` ÷ the mart's own `peer_median_rate_eur` | the ratio was computed from a different rate or peer group than the stored one (mean vs median is a manual check, §3) |

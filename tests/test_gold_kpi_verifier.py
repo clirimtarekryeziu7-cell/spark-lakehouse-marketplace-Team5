@@ -277,17 +277,37 @@ def test_survey_comments_that_identify_people_fail(
         tmp_path,
         "gold/gold_survey_comments",
         "SELECT * FROM (VALUES "
-        "('c1', 'E0001', true, 'Data', 'Senior', NULL, 'Q01', NULL, 9, 'Great team'), "
-        "('c2', 'E0002', false, 'Data', 'Junior', 'Remote', 'Q02', 'Promoter', 4, ' ')) "
-        "t(comment_id, emp_id, attributes_suppressed, department, seniority_level, work_mode, "
+        "('c1', 'E0001', 1, true, 'Data', 'Senior', NULL, 'Q01', NULL, 9, 'Great team'), "
+        "('c2', 'E0002', 1, false, 'Data', 'Junior', 'Remote', 'Q02', 'Promoter', 4, ' ')) "
+        "t(comment_id, emp_id, survey_wave, attributes_suppressed, department, seniority_level, "
+        "work_mode, "
         "question_id, enps_category, numeric_score, comment_text)",
     )
     status = _run(tmp_path, monkeypatch)
     for check in (
-        "no_identifying_columns",
+        "only_documented_columns",
+        "visible_groups_of_5",
         "suppressed_rows_hide_attributes",
         "hidden_category_hides_score",
         "comment_text_filled",
     ):
         assert status[f"gold_survey_comments.{check}"] == "FAIL", check
     assert status["gold_survey_comments.grain_unique"] == "PASS"
+
+
+def test_survey_comments_with_documented_columns_and_groups_of_5_pass(
+    duckdb: Any, tmp_path: Path, monkeypatch: Any
+) -> None:
+    _table(
+        duckdb,
+        tmp_path,
+        "gold/gold_survey_comments",
+        "SELECT 'c' || i AS comment_id, 1 AS survey_wave, 'Data' AS department, "
+        "'Senior' AS seniority_level, 'Remote' AS work_mode, false AS attributes_suppressed, "
+        "'Q02' AS question_id, 'Growth' AS dimension, 7 AS numeric_score, "
+        "'Promoter' AS enps_category, 'text ' || i AS comment_text, "
+        "TIMESTAMP '2026-12-15 00:00:00' AS _gold_updated_at FROM range(5) t(i)",
+    )
+    status = _run(tmp_path, monkeypatch)
+    assert status["gold_survey_comments.only_documented_columns"] == "PASS"
+    assert status["gold_survey_comments.visible_groups_of_5"] == "PASS"

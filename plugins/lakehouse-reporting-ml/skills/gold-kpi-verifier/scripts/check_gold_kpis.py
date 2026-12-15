@@ -108,8 +108,24 @@ SILVER = {
 }
 # Rates the HR marts round to 4 decimals.
 RATE_TOLERANCE = 0.0001
-# Columns that would identify an employee behind a free-text comment.
-IDENTIFYING_COLUMNS = ("emp_id", "survey_id", "survey_date")
+# The only columns gold_survey_comments may have (architecture §2.3). An allow-list, so any new
+# column next to the free text (emp_id, survey_date, manager_id, ...) is caught.
+COMMENT_COLUMNS = (
+    "comment_id",
+    "survey_wave",
+    "department",
+    "seniority_level",
+    "work_mode",
+    "attributes_suppressed",
+    "question_id",
+    "dimension",
+    "numeric_score",
+    "enps_category",
+    "comment_text",
+    "_gold_updated_at",
+)
+# Smallest group of people whose comments may share the visible attributes.
+MIN_COMMENT_GROUP = 5
 
 CHECKS: tuple[Check, ...] = (
     # --- gold_project_profitability (SANITY_CHECKS §2.2, §2.3) ---
@@ -369,11 +385,21 @@ CHECKS: tuple[Check, ...] = (
     ),
     Check(
         COMMENTS,
-        "no_identifying_columns",
-        "no " + ", ".join(IDENTIFYING_COLUMNS) + " column next to the comment text",
-        "SELECT COUNT(*) FROM (DESCRIBE SELECT * FROM {t}) WHERE column_name IN ("
-        + ", ".join(f"'{c}'" for c in IDENTIFYING_COLUMNS)
+        "only_documented_columns",
+        "no column beyond the 12 documented ones, so nothing next to the text identifies a person",
+        "SELECT COUNT(*) FROM (DESCRIBE SELECT * FROM {t}) WHERE column_name NOT IN ("
+        + ", ".join(f"'{c}'" for c in COMMENT_COLUMNS)
         + ")",
+    ),
+    Check(
+        COMMENTS,
+        "visible_groups_of_5",
+        f"every group of rows with the same visible wave, department, seniority, work mode and "
+        f"eNPS category has at least {MIN_COMMENT_GROUP} rows (each person has at least one, so "
+        "fewer rows is always fewer people)",
+        "SELECT COUNT(*) FROM (SELECT 1 FROM {t} GROUP BY survey_wave, department, "
+        f"seniority_level, work_mode, enps_category HAVING COUNT(*) < {MIN_COMMENT_GROUP})",
+        columns=("survey_wave", "department", "seniority_level", "work_mode", "enps_category"),
     ),
     Check(
         COMMENTS,
@@ -427,8 +453,12 @@ HINTS: dict[str, list[str]] = {
     "events_match_silver": ["CRM events lost or counted twice: check the grain and the date."],
     "latency_only_for_api_calls": ["Latency belongs to api_call events only; others stay NULL."],
     "attrition_rate_formula": ["Rates are terminations / headcount as a share (0–1), not %."],
-    "no_identifying_columns": [
-        "Drop employee and survey ids and the exact date: they tie a comment to a person.",
+    "only_documented_columns": [
+        "A new column next to the free text can tie a comment to a person: drop it, or document "
+        "it and add it to COMMENT_COLUMNS.",
+    ],
+    "visible_groups_of_5": [
+        "A small group is visible: blank more attributes (architecture §2.3 suppression steps).",
     ],
     "suppressed_rows_hide_attributes": [
         "Small groups must lose seniority and work mode first (architecture §2.3 privacy rules).",

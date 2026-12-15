@@ -50,7 +50,7 @@ Read-only checks that a Gold mart says what `docs/SANITY_CHECKS.md` §2 says it 
 | `gold_client_engagement` | `SUM(event_count)` = `silver_crm_events` rows; counts within `event_count`; latency only on `api_call` |
 | `gold_hr_enps_analytics` | eNPS in −100..+100 and filled where there are respondents; respondents add up; eNPS formula with passives in the denominator |
 | `gold_hr_attrition` | terminations within headcount; voluntary, involuntary and total rate = terminations / headcount (0–1) |
-| `gold_survey_comments` | comment text filled; no `emp_id`, `survey_id` or `survey_date` column; suppressed rows hide seniority and work mode; a hidden eNPS category hides the Q01/OVERALL score |
+| `gold_survey_comments` | comment text filled; only the 12 documented columns (so no `emp_id`, `survey_id`, `survey_date` or any new column); every visible group has at least 5 rows; suppressed rows hide seniority and work mode; a hidden eNPS category hides the Q01/OVERALL score |
 | `gold_employee_churn_features` | `compa_ratio` matches the stored peer median (median vs mean: manual) |
 | `reporting/` | no reads from Landing, Bronze or Silver |
 
