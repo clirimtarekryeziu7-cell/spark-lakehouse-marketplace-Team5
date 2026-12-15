@@ -1,31 +1,50 @@
 ---
 name: airflow-backfill-planner
 description: >-
-  TODO scaffold for planning idempotent Airflow DAG runs and multi-day backfills
-  across the 14-day slice, 200-day dataset, and 70-day holdout. Use when wiring
-  dags/medallion_daily_dag.py or verifying weekend fx_rates handling.
+  Plans and checks Airflow backfills of the medallion DAG in a
+  spark-lakehouse-starter checkout: counts weekday fx_rates and survey-wave
+  dates, estimates run time, prints chunked `airflow dags backfill` commands,
+  and reports which dates succeeded, failed or are missing with the exact
+  re-run commands. Use before and during the 14-day, 200-day or holdout
+  backfill, when a backfill stops part-way, or when re-running a date.
 ---
 
-# Airflow Backfill Planner (`TODO` Student Scaffold)
+# Airflow Backfill Planner
 
-> **Student Exercise (`TODO`):** Adapt this planning checklist to document your exact Airflow backfill commands, dependency checks, and recovery runbook (`docs/runbook.md`). Do **not** place solution DAG code in this skill.
+A backfill runs the DAG once per date, one date after another. On a laptop that is slow (one Spark job per task), so a long range needs a plan: how long it takes, in which chunks to run it, how to resume after a failure, and how to prove nothing was duplicated.
 
-## Date Windows to Plan Around
+## Workflow
 
-- **14-day rapid iteration slice:** `2026-01-01` to `2026-01-14`
-- **200-day student development dataset:** `2026-01-01` to `2026-07-19`
-- **70-day evaluation holdout:** `2026-07-20` to `2026-09-27`
+1. **Check the DAG is ready** with [the backfill checklist](./references/backfill-checklist.md) §1: every task takes `{{ ds }}`, the DAG is paused, and one run and one Spark job run at a time.
 
-## Backfill & Idempotency Checklist
+2. **Measure one date, then plan.** Run one date and note its minutes. Then plan the range with that number (no Airflow calls):
 
-1. **Task Graph & Parameterization**
-   - [ ] Confirm every task in `dags/medallion_daily_dag.py` receives `{{ ds }}` (and `{{ run_id }}` for DQ audit traceability) rather than wall-clock `today()`.
-   - [ ] Confirm `sense_landing_files` accounts for **weekday-only `fx_rates`** (no raw partition on Saturdays/Sundays) and pulse-wave cadence for `employee_surveys`.
+   ```bash
+   python /path/to/plugins/dq-and-airflow-ops/skills/airflow-backfill-planner/scripts/plan_backfill.py --window dev --minutes-per-date 30
+   ```
 
-2. **Re-Run & Out-of-Time Readiness**
-   - [ ] Test running the same `batch_date` twice and confirm Bronze, Silver, Gold, and `dq_audit_results` contain zero duplicate records.
-   - [ ] Confirm jobs handle previously unseen dates cleanly so a fresh daily drop (simulating `2026-07-20`+) processes without hardcoded date lists.
+   It prints the dates, weekday `fx_rates` and survey-wave days in the range, the estimated hours, and one `airflow dags backfill` command per chunk (`--chunk-days`, default 7). Use `--window slice|dev|holdout`, or `--start` / `--end`.
 
-3. **Student Extensions (`TODO`)**
-   - [ ] Add your verified `airflow dags backfill` CLI flags (`--start-date`, `--end-date`, `--reset-dagruns` policies) and expected runtime notes.
-   - [ ] Link failure recovery steps to `docs/runbook.md`.
+   If the estimate does not fit your deadline, decide before you start (checklist §2): run a shorter range through Airflow and the rest another way, or speed up each date.
+
+3. **Run one chunk at a time** from the project root, then **check it** (reads Airflow, changes nothing):
+
+   ```bash
+   python /path/to/plugins/dq-and-airflow-ops/skills/airflow-backfill-planner/scripts/check_dag_runs.py --start 2026-01-01 --end 2026-01-14
+   ```
+
+   It lists the successful, failed, running and missing dates, and prints one command that finishes the range: it re-runs everything from the first failed or missing date to the end, in date order, with `--reset-dagruns -y`. Finished dates after a problem are redone too, because later dates depend on earlier ones (weekend FX is forward-filled from Friday). It names those dates; while dates are still running it only tells you to wait. Exit status `1` while anything is left.
+
+4. **Verify the result** (checklist §3): row counts against `docs/SANITY_CHECKS.md`, no `FAIL` in `dq_audit_results` for the range, and one re-run of a finished date that changes nothing.
+
+5. **Record it** in `docs/runbook.md`: the commands you ran, minutes per date and total time, and anything you re-ran.
+
+## Scope
+
+Planning and checking only: the scripts never trigger, clear or pause a DAG run. They use only the Python standard library; `check_dag_runs.py` asks Airflow through `docker compose exec` (or reads a saved `--runs-json` file).
+
+## References & Scripts
+
+- Planner: [plan_backfill.py](./scripts/plan_backfill.py)
+- Run checker: [check_dag_runs.py](./scripts/check_dag_runs.py)
+- Before, during and after a backfill: [backfill-checklist.md](./references/backfill-checklist.md)
