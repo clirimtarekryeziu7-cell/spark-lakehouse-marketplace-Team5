@@ -1,31 +1,31 @@
 {
   "name": "spark-lakehouse-marketplace",
   "owner": {
-    "name": "CorpTech Lakehouse Course Team"
+    "name": "CorpTech Lakehouse Course Team 5"
   },
   "metadata": {
-    "description": "Cross-harness agent plugins and engineering skill scaffolds for the CorpTech Spark Lakehouse course project."
+    "description": "Cross-harness agent plugins with engineering checklists and read-only diagnostics for the CorpTech Spark Lakehouse course project, built by Team 5."
   },
   "plugins": [
     {
       "name": "lakehouse-dev-ops",
       "source": "./plugins/lakehouse-dev-ops",
-      "description": "Local Docker stack diagnostics, dataset verification, workspace rules, and CI/security triage helpers for spark-lakehouse-starter."
+      "description": "Local Docker stack diagnostics, workspace rules, and a local run of the CI and security checks (uv lock, Ruff, pytest, Gitleaks, Semgrep, Trivy) for spark-lakehouse-starter."
     },
     {
       "name": "spark-medallion-coach",
       "source": "./plugins/spark-medallion-coach",
-      "description": "Student engineering checklist scaffolds for Bronze metadata, Silver quarantine, Spark join skew inspection, and SCD Type 2 verification."
+      "description": "Read-only checks of the Bronze and Silver tables, Spark join skew evidence from the History Server, and an SCD Type 2 history audit for spark-lakehouse-starter."
     },
     {
       "name": "dq-and-airflow-ops",
       "source": "./plugins/dq-and-airflow-ops",
-      "description": "Student workflow scaffolds for Airflow incremental backfills, weekend FX handling, and PySpark Data Quality rule authoring."
+      "description": "Airflow backfill planning and run checks (weekend fx_rates, survey waves, exact re-run commands), plus Data Quality rule authoring with a read-only audit of dq_audit_results."
     },
     {
       "name": "lakehouse-reporting-ml",
       "source": "./plugins/lakehouse-reporting-ml",
-      "description": "Student audit scaffolds for Gold KPI consistency, DuckDB/Streamlit reporting checks, and ML churn target-leakage reviews."
+      "description": "Gold mart KPI verification against SANITY_CHECKS, reporting-layer checks, and a churn target-leakage audit that also checks the out-of-time test."
     }
   ]
 }

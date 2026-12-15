@@ -1,8 +1,8 @@
 # `spark-lakehouse-marketplace`
 
-Cross-harness **Agent Plugins & Skills Marketplace** starter scaffold designed for students working on [`spark-lakehouse-starter`](https://github.com/smoothgrinder/spark-lakehouse-starter).
+Cross-harness **Agent Plugins & Skills Marketplace** for [`spark-lakehouse-starter`](https://github.com/smoothgrinder/spark-lakehouse-starter), built by Team 5 on top of the course's marketplace starter.
 
-Students can add this repository as a **marketplace** in their preferred coding agent harness (GitHub Copilot CLI, Claude Code, OpenAI Codex, Cursor, Google Antigravity, or `npx skills`) and install individual plugins into their starter workspace—or fork the repository to evolve the `TODO` scaffolds into their own engineering runbooks.
+Add this repository as a **marketplace** in your coding agent harness (GitHub Copilot CLI, Claude Code, OpenAI Codex, Cursor, Google Antigravity, or `npx skills`) and install the plugins into your `spark-lakehouse-starter` workspace. All 9 skills work: each one is a checklist plus a read-only diagnostic script that uses only the Python standard library.
 
 > **Academic Integrity Boundary:** Skills and rules in this marketplace are **engineering checklists, diagnostics, and templates only**. They intentionally do **not** contain solved PySpark, SQL, DQ, or Streamlit solutions for course deliverables.
 
@@ -14,10 +14,12 @@ All plugins live under [`plugins/`](./plugins/) following the open **Agent Plugi
 
 | Plugin | Status | Included Skills | Target Domain |
 | :--- | :--- | :--- | :--- |
-| **`lakehouse-dev-ops`** | **Reference (Working)** | `stack-doctor` *(working)*, `ci-security-triage` *(TODO)* | Local Docker stack, `.env` safety, 10 landing datasets, CI/security |
-| **`spark-medallion-coach`** | `TODO` Scaffold | `bronze-silver-checklist`, `spark-skew-inspector`, `scd2-audit` | Bronze metadata, Silver quarantine, `VIP_CORP_001` skew, SCD Type 2 |
-| **`dq-and-airflow-ops`** | `TODO` Scaffold | `airflow-backfill-planner`, `dq-rule-authoring` | Incremental/holdout backfills, weekend `fx_rates`, `dq/checks.py` |
-| **`lakehouse-reporting-ml`** | `TODO` Scaffold | `gold-kpi-verifier`, `leakage-audit` | 5 Gold marts, DuckDB/Streamlit checks, churn target-leakage audit |
+| **`lakehouse-dev-ops`** | Working | `stack-doctor`, `ci-security-triage` | Local Docker stack, `.env` safety, 10 landing datasets, local CI and security scans |
+| **`spark-medallion-coach`** | Working | `bronze-silver-checklist`, `spark-skew-inspector`, `scd2-audit` | Bronze and Silver checks, `VIP_CORP_001` join skew, SCD Type 2 history |
+| **`dq-and-airflow-ops`** | Working | `airflow-backfill-planner`, `dq-rule-authoring` | Backfill planning and recovery, weekend `fx_rates`, DQ rules and `dq_audit_results` |
+| **`lakehouse-reporting-ml`** | Working | `gold-kpi-verifier`, `leakage-audit` | 8 Gold marts, DuckDB/Streamlit reporting, churn target leakage and out-of-time test |
+
+`stack-doctor` is the course's reference skill; the other eight were built by Team 5. See [`AGENTS.md`](./AGENTS.md) for who owns which skill.
 
 ---
 
@@ -29,13 +31,16 @@ Catalog file: [`.github/plugin/marketplace.json`](./.github/plugin/marketplace.j
 
 ```bash
 # Add the marketplace from GitHub (or pass a local clone path)
-copilot plugin marketplace add smoothgrinder/spark-lakehouse-marketplace
+copilot plugin marketplace add clirimtarekryeziu7-cell/spark-lakehouse-marketplace-Team5
 
 # Browse available plugins
 copilot plugin list --available
 
-# Install the working reference plugin (and any TODO scaffold plugins you want to customize)
+# Install the plugins you need
 copilot plugin install lakehouse-dev-ops
+copilot plugin install spark-medallion-coach
+copilot plugin install dq-and-airflow-ops
+copilot plugin install lakehouse-reporting-ml
 ```
 
 ### 2. Claude Code
@@ -44,10 +49,13 @@ Catalog file: [`.claude-plugin/marketplace.json`](./.claude-plugin/marketplace.j
 
 ```text
 # Add the marketplace inside Claude Code
-/plugin marketplace add smoothgrinder/spark-lakehouse-marketplace
+/plugin marketplace add clirimtarekryeziu7-cell/spark-lakehouse-marketplace-Team5
 
-# Install the reference plugin from the marketplace
+# Install the plugins you need
 /plugin install lakehouse-dev-ops@spark-lakehouse-marketplace
+/plugin install spark-medallion-coach@spark-lakehouse-marketplace
+/plugin install dq-and-airflow-ops@spark-lakehouse-marketplace
+/plugin install lakehouse-reporting-ml@spark-lakehouse-marketplace
 ```
 
 ### 3. OpenAI Codex
@@ -76,12 +84,17 @@ Catalog file: [`.agents/plugins.json`](./.agents/plugins.json)
      "entries": [
        {
          "path": "../spark-lakehouse-marketplace/plugins",
-         "include_only": ["lakehouse-dev-ops"]
+         "include_only": [
+           "lakehouse-dev-ops",
+           "spark-medallion-coach",
+           "dq-and-airflow-ops",
+           "lakehouse-reporting-ml"
+         ]
        }
      ]
    }
    ```
-   When you finish customizing one of the `TODO` plugins, add its folder name to `include_only`.
+   Leave out a plugin's folder name to skip it.
 
 ### 6. Universal `SKILL.md` / `npx skills` / Gemini CLI
 
@@ -89,7 +102,7 @@ Every skill folder (`plugins/<plugin>/skills/<skill>/`) follows the open `SKILL.
 
 ```bash
 # Install skills with Vercel's cross-agent skills CLI
-npx skills add smoothgrinder/spark-lakehouse-marketplace
+npx skills add clirimtarekryeziu7-cell/spark-lakehouse-marketplace-Team5
 ```
 
 Or copy individual skill folders directly into `.agents/skills/` or `.gemini/skills/` inside `spark-lakehouse-starter`.
@@ -104,7 +117,7 @@ If your harness only auto-loads `SKILL.md` skills from plugins (and not `rules/A
 
 ---
 
-## Extending Scaffolds & Local Validation
+## Extending the Marketplace & Local Validation
 
 - Read [`docs/BUILDING_SKILLS_AND_PLUGINS.md`](./docs/BUILDING_SKILLS_AND_PLUGINS.md) for authoring conventions and student lab exercises.
 - Copy [`templates/plugin-template/`](./templates/plugin-template/) or [`templates/skill-template/`](./templates/skill-template/) to create new customizations.

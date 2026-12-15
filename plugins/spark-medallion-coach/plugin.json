@@ -1,14 +1,14 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "spark-medallion-coach",
-  "version": "0.1.0",
-  "description": "Student engineering checklist scaffolds for Bronze metadata, Silver quarantine, Spark join skew inspection, and SCD Type 2 verification.",
+  "version": "1.0.0",
+  "description": "Read-only checks of the Bronze and Silver tables, Spark join skew evidence from the History Server, and an SCD Type 2 history audit for spark-lakehouse-starter.",
   "author": {
-    "name": "CorpTech Lakehouse Course Team",
-    "url": "https://github.com/smoothgrinder/spark-lakehouse-marketplace"
+    "name": "CorpTech Lakehouse Course Team 5",
+    "url": "https://github.com/clirimtarekryeziu7-cell/spark-lakehouse-marketplace-Team5"
   },
-  "homepage": "https://github.com/smoothgrinder/spark-lakehouse-marketplace",
-  "repository": "https://github.com/smoothgrinder/spark-lakehouse-marketplace",
+  "homepage": "https://github.com/clirimtarekryeziu7-cell/spark-lakehouse-marketplace-Team5",
+  "repository": "https://github.com/clirimtarekryeziu7-cell/spark-lakehouse-marketplace-Team5",
   "license": "MIT",
   "keywords": [
     "pyspark",
