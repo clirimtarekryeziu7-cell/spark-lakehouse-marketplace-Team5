@@ -123,6 +123,20 @@ def test_stage_can_be_chosen(capsys: pytest.CaptureFixture[str]) -> None:
     assert skew.main(["a", "--baseline-stage", "4"], fetch=fake(a=BEFORE)) == 2  # skipped
 
 
+def test_a_chosen_small_stage_counts_in_the_totals() -> None:
+    small = stage(1, 0.1, input_records=50, spill=100)
+    app = {
+        **BEFORE,
+        "stages": [small, *BEFORE["stages"][1:]],
+        "tasks": {**BEFORE["tasks"], 1: summary([10, 12, 13, 14])},
+    }
+    run = skew.summarize(fake(a=app), "a", stage_id=1)
+    assert (run["stages"], run["join_stage"]) == ([1, 2, 3], 1)
+    assert run["seconds"] == pytest.approx(2.1)
+    assert run["spill_memory"] == 2148
+    assert run["input_records"] == 1000  # still the large stages, to compare the runs' input
+
+
 def test_list_applications(capsys: pytest.CaptureFixture[str]) -> None:
     assert skew.main(["--list"], fetch=fake(app1=AFTER)) == 0
     assert "app1  2026-01-01T10:00:00  completed  bench" in capsys.readouterr().out

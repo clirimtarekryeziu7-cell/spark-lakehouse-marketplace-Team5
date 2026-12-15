@@ -59,6 +59,7 @@ stages (a full pipeline run) is hard to judge this way: profile a run that does 
 
 ## 5. Write it down
 
+- [ ] A stage you name with `--*-stage` also counts in the measured stages, duration and spill.
 - [ ] Copy the table into `docs/architecture.md` using
       [`evidence-template.md`](./references/evidence-template.md).
 - [ ] Add a Spark UI screenshot of the measured stage for each run.

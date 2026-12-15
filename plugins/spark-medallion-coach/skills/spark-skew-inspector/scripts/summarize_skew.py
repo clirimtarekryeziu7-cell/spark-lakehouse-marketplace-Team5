@@ -9,7 +9,7 @@
 busiest one. Their durations are added up, so a shuffle join (scan stage + join stage) is
 compared fairly with a single-stage plan. Task quantiles come from the last of them that has more
 than one task, normally the join stage. Check this in the Spark UI and override it with
---baseline-stage or --optimized-stage if needed.
+--baseline-stage or --optimized-stage if needed; a stage you name is added to the measured stages.
 """
 
 from __future__ import annotations
@@ -130,7 +130,8 @@ def summarize(fetch: Fetch, app_id: str, stage_id: int | None = None) -> dict[st
         path = f"{base}/stages/{stage['stageId']}/{stage['attemptId']}"
         return fetch(f"{path}/taskSummary?quantiles={QUANTILES}")
 
-    measured = heavy if join in heavy else [*heavy, join]
+    # A stage named with --*-stage is measured even if it is small, so the totals include it.
+    measured = heavy if join in heavy else sorted([*heavy, join], key=lambda s: s["stageId"])
     summaries = {s["stageId"]: tasks(s) for s in measured}
     task = summaries[join["stageId"]]
     shuffled = join.get("shuffleReadRecords", 0) > 0
@@ -139,11 +140,12 @@ def summarize(fetch: Fetch, app_id: str, stage_id: int | None = None) -> dict[st
     properties = dict(fetch(f"{base}/environment").get("sparkProperties", []))
     return {
         "app": app_id,
-        "stages": [s["stageId"] for s in heavy],
+        "stages": [s["stageId"] for s in measured],
         "join_stage": join["stageId"],
         "tasks": join["numTasks"],
         "config": {key: properties.get(key, "not set") for key in CONFIG_KEYS},
-        "seconds": sum(stage_seconds(s) for s in heavy),
+        "seconds": sum(stage_seconds(s) for s in measured),
+        # Heavy stages only: this tells whether two runs read the same input.
         "input_records": sum(s.get("inputRecords", 0) for s in heavy),
         "duration_ms": _quantiles(task, "executorRunTime"),
         "records": _quantiles(task, *source),
@@ -152,8 +154,8 @@ def summarize(fetch: Fetch, app_id: str, stage_id: int | None = None) -> dict[st
         "shuffle_write_max": max(
             _quantiles(t, "shuffleWriteMetrics", "writeBytes")["max"] for t in summaries.values()
         ),
-        "spill_memory": sum(s.get("memoryBytesSpilled", 0) for s in heavy),
-        "spill_disk": sum(s.get("diskBytesSpilled", 0) for s in heavy),
+        "spill_memory": sum(s.get("memoryBytesSpilled", 0) for s in measured),
+        "spill_disk": sum(s.get("diskBytesSpilled", 0) for s in measured),
     }
 
 
