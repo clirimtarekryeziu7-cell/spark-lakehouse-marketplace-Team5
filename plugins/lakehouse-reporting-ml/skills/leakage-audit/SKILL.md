@@ -1,10 +1,11 @@
 ---
 name: leakage-audit
 description: >-
-  Audits gold_employee_churn_features and the inputs of a churn model for target
-  leakage with a read-only diagnostic and a review checklist. Use when reviewing
-  churn feature engineering, before training or scoring a churn model, or when a
-  churn model's score looks too good.
+  Audits gold_employee_churn_features, its later test snapshots and the inputs of
+  a churn model for target leakage with a read-only diagnostic and a review
+  checklist. Use when reviewing churn feature engineering, before training or
+  scoring a churn model, when checking that a test is really out-of-time, or when
+  a churn model's score looks too good.
 ---
 
 # Churn Feature Leakage Audit
@@ -24,7 +25,9 @@ This pipes the table into [audit_leakage.py](./scripts/audit_leakage.py). Run it
 docker compose run --rm --no-deps -T -e PYTHONDONTWRITEBYTECODE=1 reporting python -c "import sys; from reporting.db import read_delta_table as r; r('gold/gold_employee_churn_features').to_csv(sys.stdout, index=False)" | python <skill-dir>/scripts/audit_leakage.py
 ```
 
-- Add `--features "col_a,col_b"` with the exact inputs of your model. Without it, nobody checks what the model really reads.
+- Add `--features "col_a,col_b"` with the exact inputs of your model. Without it, nobody checks what the model really reads. Copy the list from the training script, not from memory.
+- A ratio the model computes itself, such as `weekend_share` = `weekend_days_worked` ÷ `days_worked`, gets a `WARN` from `features_are_traceable`. That is expected: name its columns in the report and check that both are features.
+- For a table with one snapshot per cut-off date, such as `gold_employee_churn_features_eval`, add `--snapshot-column cutoff_date` and export one cut-off at a time (section 4). Every snapshot there comes from the same survey wave, so `snapshot_wave` cannot tell them apart.
 - Use `--csv <file>` for an existing export and `--json` for structured output.
 - Exit code `0` means no `FAIL`, `1` means at least one, and `2` means the input could not be audited. A `WARN` needs an explanation, not always a fix.
 
@@ -60,7 +63,29 @@ The best test: later data must not change an old snapshot.
 | `features_are_frozen` | FAIL | A feature changed, so it reads data from after the cut-off |
 | `labels_only_get_filled` | WARN | A known label changed. Only NULL to `0` or `1` is expected |
 
-## 4. Review What the Rows Cannot Show
+## 4. Check the Out-of-Time Test
+
+A churn model is tested on a later snapshot: training labels must be complete before the test's cut-off, or the model has seen departures after the test's prediction date. Export both snapshots to files **outside the repository**, then compare them. `query_delta` passes the cut-off as a parameter, and `LAKEHOUSE_ROOT` points at the lakehouse that holds the data you trained on.
+
+```bash
+docker compose run --rm --no-deps -T -e PYTHONDONTWRITEBYTECODE=1 reporting python -c "import sys; from reporting.db import query_delta as q; q('SELECT * FROM {t} WHERE snapshot_wave = 1', t='gold/gold_employee_churn_features').to_csv(sys.stdout, index=False)" > <outside-repo>/train.csv
+docker compose run --rm --no-deps -T -e PYTHONDONTWRITEBYTECODE=1 reporting python -c "import sys; from reporting.db import query_delta as q; q('SELECT * FROM {t} WHERE cutoff_date = CAST(? AS DATE)', [sys.argv[1]], t='gold/gold_employee_churn_features_eval').to_csv(sys.stdout, index=False)" <test-cutoff> > <outside-repo>/test.csv
+python <skill-dir>/scripts/audit_leakage.py --csv <outside-repo>/train.csv --test <outside-repo>/test.csv --features "<model inputs>"
+python <skill-dir>/scripts/audit_leakage.py --csv <outside-repo>/test.csv --snapshot-column cutoff_date --horizon-days <its label days> --features "<model inputs>"
+```
+
+The first audit compares the two snapshots, the second checks the test rows on their own. In Windows PowerShell 5, `>` writes UTF-16; the script reads that too. Delete both files when you are done.
+
+| Check | Severity | What a hit means |
+| :--- | :--- | :--- |
+| `test_after_training_labels` | FAIL | A test cut-off is on or before the last day of a training label window. Wave 1 labels end on 2026-04-16, so wave 2 (cut-off 2026-02-28) is not a valid test |
+| `same_label_window` | WARN | Training and test labels cover a different number of days, such as 90 and the holdout's 70. ROC-AUC stays comparable; the share of leavers and the average precision do not |
+| `test_has_model_inputs` | FAIL | A model input is a column of the training export but not of the test export |
+| `features_comparable_over_time` | WARN | A model input is a count that grows with the days before the as-of date (`days_worked`, `total_hours`, `weekend_days_worked`), so the same habits give other values at a later cut-off |
+
+The same employees may be in both snapshots: that is expected in an out-of-time test, because their test labels are about a later period.
+
+## 5. Review What the Rows Cannot Show
 
 **Features**
 - [ ] Every input is limited twice: by its own date (`work_date`, `survey_date`) and by its delivery date (`_batch_date`). A row for an early date that arrived late was not known yet.
@@ -74,14 +99,18 @@ The best test: later data must not change an old snapshot.
 - [ ] Nobody trains before the label window is over: until then the only known labels are leavers.
 
 **Model**
-- [ ] Imputation, scaling, encoding and feature selection are fitted on the training part only.
-- [ ] The same employee is never in both the training and the test part.
-- [ ] For a time-based split, the training label window ends before the test cut-off.
+- [ ] Imputation, scaling and encoding sit inside one pipeline that is fitted on the training rows only, so medians and categories never come from the test.
+- [ ] For a random split within one snapshot, the same employee is never in both parts. For a test on a later snapshot, section 4 applies instead.
+- [ ] Nothing is chosen on the test: no tuning, threshold or feature selection, and no picking the best of several models afterwards. If there are too few leavers for a separate validation period, report every model's result.
+- [ ] The score has a confidence interval. With about 40 training and 70 test leavers, a difference of a few points of ROC-AUC between models may be chance.
+- [ ] Feature importance is measured on the test rows, for example by shuffling one feature at a time. One feature that carries most of the score is a lead to check for leakage, like an ROC-AUC above about 0.95.
+- [ ] An unsupervised comparison, such as an anomaly score, is fitted without labels and only scored against them.
+- [ ] Only totals are written. Scores per employee come from survey answers, so they are not stored or shown.
 - [ ] The evaluation plan for the holdout is written down. See [the holdout section](./references/churn-conventions.md#holdout).
 
-## 5. Report
+## 6. Report
 
-1. The cut-off, label window and data range, and the command you used.
+1. The cut-off, label window and data range of each snapshot, the model inputs, and the commands you used.
 2. Each `FAIL`, then each `WARN`, with the column, the example keys and the reason it leaks or does not.
 3. Checklist items that failed, with `file:line`, and items you could not verify.
 4. Checks that were `SKIP`ped. A skipped check is not a pass.

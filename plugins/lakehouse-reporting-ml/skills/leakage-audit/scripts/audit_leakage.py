@@ -4,8 +4,9 @@
 Reads rows from a file or stdin, checks the cut-off, label window and features,
 and reports PASS / WARN / FAIL / SKIP per check. With `--baseline`, it also
 compares the same snapshot before and after later data arrived: features must not
-change. It never connects to the lakehouse and never writes files. Only keys,
-dates and column names are printed, never feature values.
+change. With `--test`, it checks that a later test snapshot is a fair out-of-time
+test of the training rows. It never connects to the lakehouse and never writes
+files. Only keys, dates and column names are printed, never feature values.
 """
 
 from __future__ import annotations
@@ -25,10 +26,13 @@ from statistics import median
 from typing import Any
 
 KEY = ("emp_id", "snapshot_wave")
+SNAPSHOT_COLUMNS = ("snapshot_wave", "cutoff_date")  # what identifies one snapshot
 LABEL = "churned_within_quarter"
 CUTOFF, AS_OF = "cutoff_date", "as_of_date"
 HORIZON_END, OBSERVED = "label_horizon_end", "label_observed"
 PEERS = ("department", "seniority_level")
+# Counts that grow with the days before the cut-off: not comparable between two cut-offs.
+HISTORY_COUNTS = ("days_worked", "weekend_days_worked", "total_hours")
 # Columns that hold or reveal the outcome, or a change after the cut-off.
 FORBIDDEN = (
     LABEL,
@@ -84,7 +88,12 @@ class Row:
 
     @property
     def name(self) -> str:
-        return f"{self.emp} / wave {self.wave}"
+        return f"{self.emp} / {_describe(self.wave)}"
+
+
+def _describe(snapshot: str) -> str:
+    """`wave 1`, or `cut-off 2026-04-21` for a table with one snapshot per cut-off."""
+    return f"cut-off {snapshot}" if "-" in snapshot else f"wave {snapshot}"
 
 
 def _clean(value: str | None) -> str | None:
@@ -124,7 +133,7 @@ def _parse_flag(text: str | None, column: str) -> int | None:
     return int(value)
 
 
-def read_rows(handle: Iterable[str]) -> list[dict[str, str]]:
+def read_rows(handle: Iterable[str], snapshot: str = "snapshot_wave") -> list[dict[str, str]]:
     """Read CSV rows and verify the columns every check needs."""
     reader = csv.DictReader(handle)
     columns = reader.fieldnames or []
@@ -132,7 +141,7 @@ def read_rows(handle: Iterable[str]) -> list[dict[str, str]]:
         raise AuditInputError(
             "the input is empty; the table is probably not built yet, or the export failed"
         )
-    missing = [name for name in (*KEY, LABEL) if name not in columns]
+    missing = [name for name in ("emp_id", snapshot, LABEL) if name not in columns]
     if missing:
         raise AuditInputError(f"missing required column(s): {', '.join(missing)}")
     rows = list(reader)
@@ -141,8 +150,14 @@ def read_rows(handle: Iterable[str]) -> list[dict[str, str]]:
     return rows
 
 
-def parse_rows(raw_rows: Sequence[dict[str, str]]) -> tuple[list[Row], list[str]]:
-    """Return parsed rows plus a message for every row that cannot be parsed."""
+def parse_rows(
+    raw_rows: Sequence[dict[str, str]], snapshot: str = "snapshot_wave"
+) -> tuple[list[Row], list[str]]:
+    """Return parsed rows plus a message for every row that cannot be parsed.
+
+    `snapshot` is the column that tells snapshots apart: `snapshot_wave`, or `cutoff_date` for a
+    table with one snapshot per cut-off date.
+    """
     rows: list[Row] = []
     problems: list[str] = []
     for number, raw in enumerate(raw_rows, start=2):  # line 1 is the header
@@ -152,13 +167,16 @@ def parse_rows(raw_rows: Sequence[dict[str, str]]) -> tuple[list[Row], list[str]
             problems.append(f"{label}: wrong number of columns")
             continue
         values = {column: _clean(text) for column, text in raw.items()}
-        emp, wave = values["emp_id"], values["snapshot_wave"]
+        emp, wave = values["emp_id"], values[snapshot]
         if emp is None or wave is None:
-            problems.append(f"{label}: NULL emp_id or snapshot_wave")
+            problems.append(f"{label}: NULL emp_id or {snapshot}")
             continue
         wave_number = _number(wave)
         if wave_number is not None and wave_number.is_integer():
             wave = str(int(wave_number))  # pandas may write 1 as 1.0
+        elif snapshot == CUTOFF:
+            day = _parse_date(wave)
+            wave = wave if day is None else day.isoformat()
         try:
             observed = _parse_flag(values.get(OBSERVED), OBSERVED)
             rows.append(
@@ -221,12 +239,12 @@ def _check_cutoff(rows: Sequence[Row], columns: Iterable[str]) -> CheckResult:
         else:
             anchors[row.wave].add((row.cutoff, row.as_of))
     offenders += [
-        f"wave {wave}: {len(dates)} different cut-off or as-of dates"
+        f"{_describe(wave)}: {len(dates)} different cut-off or as-of dates"
         for wave, dates in sorted(anchors.items())
         if len(dates) > 1
     ]
     found = ", ".join(
-        f"wave {wave} = {cutoff}"
+        _describe(wave) if wave == cutoff.isoformat() else f"{_describe(wave)} = {cutoff}"
         for wave, dates in sorted(anchors.items())
         for cutoff, _ in sorted(dates)
     )
@@ -331,7 +349,7 @@ def _check_peers(rows: Sequence[Row], columns: Iterable[str]) -> CheckResult:
     if not groups:
         return CheckResult(name, "SKIP", "Every compa_ratio is NULL.")
     offenders = [
-        f"wave {wave}, {' / '.join(peers)} ({len(ratios)} employees)"
+        f"{_describe(wave)}, {' / '.join(peers)} ({len(ratios)} employees)"
         for (wave, *peers), ratios in sorted(groups.items())
         if abs(median(ratios) - 1) > PEER_TOLERANCE
     ]
@@ -471,7 +489,7 @@ def compare(
     moved = sorted(wave for wave in shared if cutoffs(baseline, wave) != cutoffs(rows, wave))
     same_cutoff = _result(
         names[0],
-        [f"wave {wave}" for wave in moved],
+        [_describe(wave) for wave in moved],
         f"Same cut-off in both exports ({len(shared)} snapshot(s)).",
         "snapshot(s) whose cut-off moved; they are left out of the checks below. "
         "Was the wave complete in the baseline?",
@@ -531,27 +549,128 @@ def compare(
     ]
 
 
+def _window_days(rows: Sequence[Row]) -> set[int]:
+    return {
+        (row.horizon_end - row.cutoff).days + 1
+        for row in rows
+        if row.cutoff is not None and row.horizon_end is not None
+    }
+
+
+def compare_test(
+    train: Sequence[Row],
+    test: Sequence[Row],
+    train_columns: Iterable[str],
+    test_columns: Iterable[str],
+    features: Sequence[str] | None,
+) -> list[CheckResult]:
+    """Check that a later snapshot is a fair out-of-time test of the training rows."""
+    names = (
+        "test_after_training_labels",
+        "same_label_window",
+        "test_has_model_inputs",
+        "features_comparable_over_time",
+    )
+    results: list[CheckResult] = []
+
+    label_ends = [row.horizon_end for row in train if row.horizon_end is not None]
+    cutoffs = [row.cutoff for row in test if row.cutoff is not None]
+    if not label_ends or not cutoffs:
+        reason = f"Needs {HORIZON_END} in the training rows and {CUTOFF} in the test rows."
+        results.append(CheckResult(names[0], "SKIP", reason))
+    else:
+        known, start = max(label_ends), min(cutoffs)
+        early = sorted({row.cutoff for row in test if row.cutoff and row.cutoff <= known})
+        results.append(
+            _result(
+                names[0],
+                [f"test cut-off {day} is not after {known}" for day in early],
+                f"The test starts on {start}, after the last training label ({known}).",
+                "test cut-off(s) on or before the last day of a training label window, so the "
+                "model learned from departures after the test's prediction date.",
+            )
+        )
+
+    train_days, test_days = _window_days(train), _window_days(test)
+    if not train_days or not test_days:
+        reason = f"Needs {CUTOFF} and {HORIZON_END} in both exports."
+        results.append(CheckResult(names[1], "SKIP", reason))
+    else:
+        days = ", ".join(str(n) for n in sorted(train_days))
+        results.append(
+            _result(
+                names[1],
+                [
+                    f"training {days} days, test {n} days"
+                    for n in sorted(test_days)
+                    if train_days != {n}
+                ],
+                f"Training and test labels both cover {days} days.",
+                "label window(s) of another length: the share of leavers and the average "
+                "precision are not comparable; ROC-AUC still is.",
+                severity="WARN",
+            )
+        )
+
+    if not features:
+        reason = "Pass --features with the inputs of your model."
+        return [*results, *(CheckResult(name, "SKIP", reason) for name in names[2:])]
+    in_train, in_test = set(train_columns), set(test_columns)
+    results.append(
+        _result(
+            names[2],
+            [f for f in features if f in in_train and f not in in_test],
+            "Every model input that is a column of the training export is in the test export.",
+            "model input(s) missing from the test export.",
+        )
+    )
+    as_of = {row.as_of for row in (*train, *test) if row.as_of is not None}
+    counts = [f for f in features if f.lower() in HISTORY_COUNTS]
+    if len(as_of) < 2:
+        results.append(CheckResult(names[3], "SKIP", "All rows have the same as-of date."))
+    else:
+        results.append(
+            _result(
+                names[3],
+                [f"{f}: grows with the days before the as-of date" for f in counts],
+                f"No model input is a count that grows with the {len(as_of)} as-of dates.",
+                "model input(s) whose size depends on the as-of date; use a share or a "
+                "daily average.",
+                severity="WARN",
+            )
+        )
+    return results
+
+
 def audit(
     raw_rows: Sequence[dict[str, str]],
     *,
     baseline: Sequence[dict[str, str]] | None = None,
+    test: Sequence[dict[str, str]] | None = None,
     features: Sequence[str] | None = None,
+    snapshot: str = "snapshot_wave",
     horizon_days: int = 90,
     data_start: date = date(2026, 1, 1),
     max_auc: float = 0.9,
 ) -> list[CheckResult]:
     """Run every leakage check on exported rows."""
-    rows, problems = parse_rows(raw_rows)
+    rows, problems = parse_rows(raw_rows, snapshot)
     columns = [column for column in raw_rows[0] if column is not None]
     old_rows: list[Row] = []
     if baseline is not None:
-        old_rows, old_problems = parse_rows(baseline)
+        old_rows, old_problems = parse_rows(baseline, snapshot)
         problems += [f"baseline {problem}" for problem in old_problems]
+    test_rows: list[Row] = []
+    if test is not None:
+        test_snapshot = CUTOFF if CUTOFF in test[0] else "snapshot_wave"
+        test_rows, test_problems = parse_rows(test, test_snapshot)
+        problems += [f"test {problem}" for problem in test_problems]
+    parsed = len(rows) + len(old_rows) + len(test_rows)
     results = [
         _result(
             "parseable_rows",
             problems,
-            f"All {len(rows) + len(old_rows)} rows have a key and valid dates and labels.",
+            f"All {parsed} rows have a key and valid dates and labels.",
             "row(s) could not be parsed and are left out of the checks below.",
         )
     ]
@@ -570,6 +689,9 @@ def audit(
     if baseline is not None:
         old_columns = [column for column in baseline[0] if column is not None]
         results += compare(old_rows, rows, old_columns, columns)
+    if test is not None:
+        test_columns = [column for column in test[0] if column is not None]
+        results += compare_test(rows, test_rows, columns, test_columns, features)
     return results
 
 
@@ -602,6 +724,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--baseline", type=Path, help="Earlier CSV export of the same snapshot to compare with."
     )
+    parser.add_argument(
+        "--test",
+        type=Path,
+        help="CSV export of a later test snapshot; checks that it is a fair out-of-time test.",
+    )
+    parser.add_argument(
+        "--snapshot-column",
+        choices=SNAPSHOT_COLUMNS,
+        default="snapshot_wave",
+        help="Column that tells snapshots apart: cutoff_date for a table of later snapshots.",
+    )
     parser.add_argument("--features", help="Comma-separated inputs of your model.")
     parser.add_argument(
         "--horizon-days", type=_horizon, default=90, help="Length of the label window (default 90)."
@@ -622,10 +755,11 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _load(data: bytes) -> list[dict[str, str]]:
+def _load(data: bytes, snapshot: str = "snapshot_wave") -> list[dict[str, str]]:
     # PowerShell 5 writes UTF-16 with `>`, and may prepend a BOM when piping.
     utf16 = data.startswith((b"\xff\xfe", b"\xfe\xff"))
-    return read_rows(io.StringIO(data.decode("utf-16" if utf16 else "utf-8-sig"), newline=""))
+    text = data.decode("utf-16" if utf16 else "utf-8-sig")
+    return read_rows(io.StringIO(text, newline=""), snapshot)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -633,9 +767,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     source = "the export"
     try:
-        rows = _load(sys.stdin.buffer.read() if args.csv == "-" else Path(args.csv).read_bytes())
+        data = sys.stdin.buffer.read() if args.csv == "-" else Path(args.csv).read_bytes()
+        rows = _load(data, args.snapshot_column)
         source = "the baseline"
-        baseline = None if args.baseline is None else _load(args.baseline.read_bytes())
+        baseline = (
+            None
+            if args.baseline is None
+            else _load(args.baseline.read_bytes(), args.snapshot_column)
+        )
+        source = "the test export"
+        test = None if args.test is None else _load(args.test.read_bytes(), "emp_id")
     except (AuditInputError, OSError, UnicodeDecodeError, csv.Error) as exc:
         print(f"Cannot audit {source}: {exc}", file=sys.stderr)
         return 2
@@ -643,6 +784,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     results = audit(
         rows,
         baseline=baseline,
+        test=test,
+        snapshot=args.snapshot_column,
         features=[name.strip() for name in (args.features or "").split(",") if name.strip()],
         horizon_days=args.horizon_days,
         data_start=args.data_start,

@@ -248,6 +248,77 @@ def test_baseline_of_another_snapshot_is_skipped() -> None:
     assert results["features_are_frozen"].status == "SKIP"
 
 
+# ---------- later snapshots and the out-of-time test ----------
+
+
+def _later(cutoff: str, as_of: str, horizon_end: str, **changes: str) -> list[dict[str, str]]:
+    """A test snapshot of the evaluation table: keyed by cut-off date, all from wave 2."""
+    dates = {"cutoff_date": cutoff, "as_of_date": as_of, "label_horizon_end": horizon_end}
+    return _table(snapshot_wave="2", **dates, **changes)
+
+
+APRIL = ("2026-04-21", "2026-04-20", "2026-07-19")  # starts after the wave 1 labels end
+HOLDOUT = ("2026-07-20", "2026-07-19", "2026-09-27")  # 70 days
+
+
+def test_snapshots_of_one_wave_with_several_cutoffs_need_the_cutoff_column() -> None:
+    rows = _later(*APRIL) + _later(*HOLDOUT)
+    by_wave = _run(rows, horizon_days=70)
+    assert by_wave["unique_snapshot_key"].status == "FAIL"
+    assert by_wave["cutoff_is_consistent"].status == "FAIL"
+
+    by_cutoff = _run(rows, snapshot="cutoff_date")
+    assert by_cutoff["unique_snapshot_key"].status == "PASS"
+    assert by_cutoff["cutoff_is_consistent"].status == "PASS"
+    assert "cut-off 2026-07-20" in by_cutoff["cutoff_is_consistent"].summary
+    # One --horizon-days for both: the 70-day holdout must be audited on its own.
+    assert by_cutoff["label_window_is_future"].status == "FAIL"
+
+
+def test_a_fair_later_test_passes() -> None:
+    results = _run(_table(), test=_later(*APRIL), features=["compa_ratio", "enps_score"])
+    assert _hits(results) == {}
+    assert "after the last training label (2026-04-16)" in (
+        results["test_after_training_labels"].summary
+    )
+
+
+def test_a_test_cut_before_the_training_labels_end_fails() -> None:
+    wave_2 = _later("2026-02-28", "2026-02-27", "2026-05-28")
+    results = _run(_table(), test=wave_2)
+    assert results["test_after_training_labels"].status == "FAIL"
+    assert results["test_after_training_labels"].details["examples"] == [
+        "test cut-off 2026-02-28 is not after 2026-04-16"
+    ]
+
+
+def test_a_shorter_test_label_window_is_a_warning() -> None:
+    results = _run(_table(), test=_later(*HOLDOUT))
+    assert _hits(results) == {"same_label_window": "WARN"}
+    assert results["same_label_window"].details["examples"] == ["training 90 days, test 70 days"]
+
+
+def test_a_model_input_missing_from_the_test_fails() -> None:
+    test = [{k: v for k, v in row.items() if k != "compa_ratio"} for row in _later(*APRIL)]
+    results = _run(_table(), test=test, features=["compa_ratio", "enps_score"])
+    assert results["test_has_model_inputs"].details["examples"] == ["compa_ratio"]
+
+
+def test_counts_that_grow_with_the_history_are_a_warning() -> None:
+    features = ["days_worked", "total_hours", "enps_score"]
+    results = _run(_table(), test=_later(*APRIL), features=features)
+    assert results["features_comparable_over_time"].status == "WARN"
+    assert results["features_comparable_over_time"].details["count"] == 2
+    same_day = _run(_table(), test=_table(snapshot_wave="2"), features=features)
+    assert same_day["features_comparable_over_time"].status == "SKIP"
+
+
+def test_test_checks_on_model_inputs_are_skipped_without_a_list() -> None:
+    results = _run(_table(), test=_later(*APRIL))
+    assert results["test_has_model_inputs"].status == "SKIP"
+    assert results["features_comparable_over_time"].status == "SKIP"
+
+
 # ---------- command line ----------
 
 
@@ -296,3 +367,16 @@ def test_cli_refuses_meaningless_limits(option: list[str]) -> None:
     with pytest.raises(SystemExit) as error:
         audit_leakage.main(option)
     assert error.value.code == 2
+
+
+def test_cli_compares_a_test_export_keyed_by_cutoff(tmp_path: Path, capsys: Any) -> None:
+    train, test = tmp_path / "train.csv", tmp_path / "test.csv"
+    train.write_bytes(_csv(_table()).encode())
+    test.write_bytes(_csv(_later(*APRIL) + _later(*HOLDOUT)).encode("utf-16"))
+    assert audit_leakage.main(["--csv", str(train), "--test", str(test)]) == 0
+    assert "[WARN] same_label_window" in capsys.readouterr().out
+    assert audit_leakage.main(["--csv", str(test), "--snapshot-column", "cutoff_date"]) == 1
+    capsys.readouterr()
+    test.write_bytes(b"")
+    assert audit_leakage.main(["--csv", str(train), "--test", str(test)]) == 2
+    assert "Cannot audit the test export" in capsys.readouterr().err
