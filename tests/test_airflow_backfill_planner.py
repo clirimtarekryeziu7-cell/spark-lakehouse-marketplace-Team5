@@ -120,29 +120,78 @@ def test_report_sorts_dates_and_waits_while_runs_are_in_progress() -> None:
     assert report.in_progress == ["2026-01-04"]
     assert report.missing == ["2026-01-05", "2026-01-06"]
     assert report.rerun_commands == []  # never start a backfill next to a running one
-    assert "wait for them" in runs.format_report(report)
+    text = runs.format_report(report)
+    assert "wait for them" in text
+    assert "depends_on_past" in text
 
 
-def test_failed_friday_redoes_the_weekend_after_it() -> None:
-    # Fri 2026-01-02 failed; Sat and Sun succeeded with Thursday's forward-filled FX rates.
+def test_failed_friday_redoes_only_the_weekend_after_it() -> None:
+    # Fri 2026-01-02 failed; Sat and Sun used Thursday's forward-filled FX rates. Monday has its own
+    # rates, and SCD2 and Gold are rebuilt from all dates, so Monday is not redone.
     observed = [
         _run("2026-01-01", "success"),
         _run("2026-01-02", "failed"),
         _run("2026-01-03", "success"),
         _run("2026-01-04", "success"),
+        _run("2026-01-05", "success"),
     ]
     report = runs.build_report(
         observed, date(2026, 1, 1), date(2026, 1, 5), "dag", "airflow-scheduler"
     )
     assert report.first_problem == "2026-01-02"
     assert report.redo_after_problem == ["2026-01-03", "2026-01-04"]
+    assert (report.redo_dates, report.estimated_hours) == (3, 1.5)
     assert report.rerun_commands == [
         "docker compose exec airflow-scheduler airflow dags backfill dag "
-        "--start-date 2026-01-02 --end-date 2026-01-05 --reset-dagruns -y"
+        "--start-date 2026-01-02 --end-date 2026-01-04 --reset-dagruns -y"
     ]
     text = runs.format_report(report)
-    assert "2 finished date(s) after it are redone too" in text
-    assert "2026-01-03..2026-01-04" in text
+    assert "forward-filled its FX rates: 2026-01-03..2026-01-04" in text
+    assert "3 date(s), about 1.5 h at 30 min per date" in text
+    assert "Never add --continue-on-failures" in text
+
+
+def test_a_failed_weekday_before_a_weekday_redoes_only_itself() -> None:
+    observed = [_run("2026-01-07", "failed"), _run("2026-01-08", "success")]  # Wed, Thu
+    report = runs.build_report(observed, date(2026, 1, 7), date(2026, 1, 8), "dag", "svc", 20)
+    assert report.redo_after_problem == []
+    assert report.rerun_commands[0].endswith(
+        "--start-date 2026-01-07 --end-date 2026-01-07 --reset-dagruns -y"
+    )
+    assert report.estimated_hours == 0.3
+
+
+def test_problems_far_apart_get_separate_commands_in_date_order() -> None:
+    observed = [_run(f"2026-01-{d:02d}", "success") for d in range(1, 15)]
+    observed += [_run("2026-01-13", "failed"), _run("2026-01-06", "failed")]
+    observed = [
+        r
+        for r in observed
+        if not (
+            r["state"] == "success" and r["execution_date"][:10] in ("2026-01-06", "2026-01-13")
+        )
+    ]
+    report = runs.build_report(observed, date(2026, 1, 1), date(2026, 1, 14), "dag", "svc")
+    assert [c.split("--start-date ")[1][:10] for c in report.rerun_commands] == [
+        "2026-01-06",
+        "2026-01-13",
+    ]
+    assert report.redo_dates == 2
+
+
+def test_a_failed_friday_at_the_end_redoes_the_weekend_after_end() -> None:
+    observed = [
+        _run("2026-01-02", "failed"),
+        _run("2026-01-03", "success"),
+        _run("2026-01-04", "success"),
+    ]
+    report = runs.build_report(observed, date(2026, 1, 1), date(2026, 1, 2), "dag", "svc")
+    assert report.missing == ["2026-01-01"]
+    assert report.redo_after_end == ["2026-01-03", "2026-01-04"]
+    assert report.rerun_commands[0].endswith(
+        "--start-date 2026-01-01 --end-date 2026-01-04 --reset-dagruns -y"
+    )
+    assert "Also after --end" in runs.format_report(report)
 
 
 def test_a_missing_date_also_redoes_the_dates_after_it() -> None:
@@ -173,8 +222,10 @@ def test_cli_reads_saved_runs_and_exits_1_while_dates_are_left(tmp_path: Path, c
 
 def test_runs_saved_by_powershell_5_are_read(tmp_path: Path, capsys: Any) -> None:
     saved = tmp_path / "runs.json"
-    # PowerShell 5 `>` writes UTF-16 with a BOM, and log lines can come before the JSON.
-    text = "INFO some log line\n" + json.dumps([_run("2026-01-01", "success")])
+    # PowerShell 5 `>` writes UTF-16 with a BOM, and Airflow's log lines start with `[` too.
+    text = "[2026-12-15 10:00:00,000] {cli.py:1} INFO - Filling up the DagBag\n" + json.dumps(
+        [_run("2026-01-01", "success")], indent=2
+    )
     saved.write_text(text, encoding="utf-16")
     assert (
         runs.main(["--start", "2026-01-01", "--end", "2026-01-01", "--runs-json", str(saved)]) == 0

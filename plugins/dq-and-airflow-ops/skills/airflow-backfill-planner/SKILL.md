@@ -33,7 +33,9 @@ A backfill runs the DAG once per date, one date after another. On a laptop that 
    python /path/to/plugins/dq-and-airflow-ops/skills/airflow-backfill-planner/scripts/check_dag_runs.py --start 2026-01-01 --end 2026-01-14
    ```
 
-   It lists the successful, failed, running and missing dates, and prints one command that finishes the range: it re-runs everything from the first failed or missing date to the end, in date order, with `--reset-dagruns -y`. Finished dates after a problem are redone too, because later dates depend on earlier ones (weekend FX is forward-filled from Friday). It names those dates; while dates are still running it only tells you to wait. Exit status `1` while anything is left.
+   It lists the successful, failed, running and missing dates, and prints the commands that finish the range, in date order, with `--reset-dagruns -y` and an estimate of the hours (`--minutes-per-date`). A failed or missing date is re-run with the finished weekend days right after it, even past `--end`, because those forward-filled its `fx_rates`; everything else (SCD2, Gold) is rebuilt from all dates on every run. While dates are running or queued it only tells you to wait. Exit status `1` while anything is left.
+
+   **After a failed date** the backfill stops, and the next date's `dq_silver_gate` waits for it (`depends_on_past`), so nothing runs on top of a gap. Read the failed task's log and fix the cause: a DQ failure fails again on the same data, and each job retries only once. Then run the printed command. `--rerun-failed-tasks` instead of `--reset-dagruns -y` repeats only the failed tasks of a date; use it when no finished date has to be redone. Never use `--continue-on-failures`.
 
 4. **Verify the result** (checklist §3): row counts against `docs/SANITY_CHECKS.md`, no `FAIL` in `dq_audit_results` for the range, and one re-run of a finished date that changes nothing.
 

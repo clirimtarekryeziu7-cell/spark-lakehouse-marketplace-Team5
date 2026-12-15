@@ -16,7 +16,8 @@ Survey waves: 2026-01-09 – 01-16 and 2026-02-20 – 02-27.
 - [ ] `sense_landing_files` does not wait for `fx_rates` on weekends or for `employee_surveys` outside the waves.
 - [ ] The DAG is **paused**. `airflow dags backfill` works while paused; unpausing starts a run for today's date, which has no landing files.
 - [ ] Jobs that rebuild from all dates (SCD2, Gold marts) and the shared `dq_audit_results` table cannot take two writers: one run at a time (`max_active_runs=1`) and, on one laptop, one Spark job at a time (`max_active_tasks=1`).
-- [ ] Each task has a timeout and retries for Spark or network hiccups; a DQ gate retries at most once (a failed check fails again on the same data).
+- [ ] Each task has a timeout and **one** retry, only for Spark or network hiccups: a failed DQ check fails again on the same data.
+- [ ] `dq_silver_gate` has `depends_on_past=True`: a date's Gold waits until the date before it passed the Silver gate, so Gold (rebuilt from all of Silver) never quietly misses a failed date. Run dates in order; a backfill does.
 - [ ] Landing files are present for the whole range (the course download script verifies them).
 - [ ] Docker has enough memory (8 GB or more) and the laptop will not sleep during the run.
 
@@ -32,7 +33,8 @@ Survey waves: 2026-01-09 – 01-16 and 2026-02-20 – 02-27.
 ## 3. After each chunk
 
 - [ ] `check_dag_runs.py` shows every date in the chunk as success.
-- [ ] Failed date: read the failed task's log first. A DQ gate failure is a data problem, not a hiccup: fix it, then re-run from that date to the end of the chunk with `--reset-dagruns -y` (the command `check_dag_runs.py` prints). Re-running only the failed date leaves later dates wrong: a Saturday and Sunday after a failed Friday used Thursday's FX rates.
+- [ ] Failed date: read the failed task's log first. A DQ gate failure is a data problem, not a hiccup: fix it, then run the command `check_dag_runs.py` prints. It re-runs the failed date and the finished weekend days right after it (they forward-filled its FX rates), with `--reset-dagruns -y`. To repeat only the failed tasks of one date, use `--rerun-failed-tasks`. Never `--continue-on-failures`.
+- [ ] A date stays queued: an earlier date failed, and its `dq_silver_gate` blocks the next ones. List them with `airflow dags list-runs -d medallion_daily_pipeline --state failed`.
 - [ ] Row counts match `docs/SANITY_CHECKS.md` for the dates done so far (Bronze totals, Silver counts per domain).
 - [ ] `dq_audit_results` has results for every table and date in the chunk, and no `FAIL`.
 - [ ] Re-run one finished date. Every table and `dq_audit_results` keep the same counts (idempotency).
@@ -43,6 +45,7 @@ Survey waves: 2026-01-09 – 01-16 and 2026-02-20 – 02-27.
 | :--- | :--- | :--- |
 | Run waits 10 minutes, then fails at `sense_landing_files` | No landing files for that date (often: the DAG was unpaused) | Pause the DAG; backfill only dates you have files for |
 | Two dates fail together with a Delta write conflict | Two runs or two jobs wrote one table at once | Set `max_active_runs=1` / `max_active_tasks=1`, re-run both dates |
-| Backfill "skips" a date that failed before | The run already exists | Add `--reset-dagruns -y` for that date |
+| Backfill "skips" a date that failed before | The run already exists | Add `--reset-dagruns -y` (whole date) or `--rerun-failed-tasks` (only failed tasks) |
+| Every date after a failure waits forever | `dq_silver_gate` waits for the previous date (`depends_on_past`) | Fix and re-run the failed date first |
 | Counts grow after a re-run | A job appends instead of replacing its date | Fix the job to replace its `_batch_date` (or rebuild), then re-run |
 | A Spark task hangs with no progress | The worker's cores are taken by another job | One Spark job at a time; check the Spark UI |
