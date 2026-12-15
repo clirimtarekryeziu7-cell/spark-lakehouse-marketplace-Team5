@@ -192,6 +192,30 @@ def test_skipped_checks_are_never_reported_as_success(
     assert statuses(out)["pytest"] == "SKIPPED"
 
 
+def test_a_bash_that_cannot_run_skips_the_syntax_step(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """On Windows without WSL, `bash` exists but fails for every command."""
+    broken = (
+        "bash -c",
+        ci.Done(1, err="Windows Subsystem for Linux has no installed distributions"),
+    )
+    tools = Tools(broken, ("bash -n", ci.Done(1, err="no distributions")))
+    ci.main(["--project", str(project)], run=tools)
+    out = capsys.readouterr().out
+    assert statuses(out)["bash -n scripts/download_data.sh"] == "SKIPPED"
+    assert "needs WSL" in out
+    assert not any(c.startswith("bash -n") for c in tools.calls)
+
+
+def test_a_working_bash_still_fails_a_broken_script(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tools = Tools(("bash -n", ci.Done(2, err="syntax error near unexpected token")))
+    assert ci.main(["--project", str(project)], run=tools) == 1
+    assert statuses(capsys.readouterr().out)["bash -n scripts/download_data.sh"] == "FAIL"
+
+
 def test_everything_passing(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
     tools = Tools()
     assert ci.main(["--project", str(project), "--all"], run=tools) == 0

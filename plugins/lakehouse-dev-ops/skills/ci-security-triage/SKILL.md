@@ -79,5 +79,8 @@ Keep the Trivy version fixed. In March 2026 attackers published malicious Trivy 
 - Without Java 17, Spark tests run on the image's Python 3.10 (CI uses 3.11).
 - `semgrep:latest` and the vulnerability database change over time, on GitHub as well.
 - `--merge` uses the branches as you last fetched them.
-- The script understands this course's workflow only, and was tried on macOS, not Windows.
+- The script understands this course's workflow only. The quick checks were tried on macOS and on Windows
+  (PowerShell); `--tests` and `--scanners` were tried on macOS only.
+- Without a working `bash` (on Windows: no WSL with a Linux distribution), the shell-syntax step is
+  SKIPPED. That was checked with a simulated failure, not on a Windows machine without WSL.
 - GitHub-side problems (runner, cache, network) cannot be reproduced here.

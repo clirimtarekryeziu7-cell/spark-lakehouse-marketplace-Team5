@@ -271,11 +271,29 @@ def repo_safety(run: Runner, repo: Path) -> list[Result]:
     return [ignored, history]
 
 
+def bash_problem(run: Runner, repo: Path) -> str:
+    """Why `bash` cannot be used, or an empty string.
+
+    On Windows, `bash` can be the stub of WSL: it exists but cannot run anything until a Linux
+    distribution is installed. Asking it to do nothing tells that apart from a real script error.
+    """
+    done = run(["bash", "-c", "exit 0"], cwd=repo)
+    if done.code == 0:
+        return ""
+    return "bash does not work here (on Windows it needs WSL with a Linux distribution)"
+
+
 def lint_job(run: Runner, repo: Path) -> list[Result]:
-    return [
-        command_result("lint-and-uv", command, run(command.split(), cwd=repo))
-        for command in KNOWN_COMMANDS["lint-and-uv"]
-    ]
+    problem = ""
+    if any(command.startswith("bash ") for command in KNOWN_COMMANDS["lint-and-uv"]):
+        problem = bash_problem(run, repo)
+    results = []
+    for command in KNOWN_COMMANDS["lint-and-uv"]:
+        if problem and command.startswith("bash "):
+            results.append(Result("lint-and-uv", command, "SKIPPED", problem))
+        else:
+            results.append(command_result("lint-and-uv", command, run(command.split(), cwd=repo)))
+    return results
 
 
 def docker_problem(run: Runner, image: str) -> str:
