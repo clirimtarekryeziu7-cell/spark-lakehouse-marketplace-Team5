@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import csv
 import io
+import itertools
 import json
 import sys
 from collections import Counter, defaultdict
@@ -97,20 +98,42 @@ def _parse_bool(text: str) -> bool:
     raise ValueError(f"not a boolean: {text!r}")
 
 
+# Lines to search for the CSV header. Anything before it, such as the progress bar DuckDB prints
+# on stdout for a slow query, is not part of the export.
+MAX_PREAMBLE_LINES = 50
+
+
+def _skip_preamble(handle: Iterable[str], required: Sequence[str]) -> list[str]:
+    """Start at the header line: the first line that names every required column."""
+    lines = list(handle)
+    for index, line in enumerate(lines[:MAX_PREAMBLE_LINES]):
+        cells = {cell.strip().strip('"') for cell in line.strip().split(",")}
+        if set(required) <= cells:
+            if index:
+                print(
+                    f"Skipped {index} line(s) printed before the CSV header, such as a progress "
+                    "bar; line numbers below count from the header.",
+                    file=sys.stderr,
+                )
+            return lines[index:]
+    # No header found: start at the first non-blank line, so the usual error names what is missing.
+    return list(itertools.dropwhile(lambda line: not line.strip(), lines))
+
+
 def read_rows(handle: Iterable[str], convention: Convention) -> list[dict[str, str]]:
     """Read CSV rows and verify the columns the structural checks need."""
-    reader = csv.DictReader(handle)
-    columns = reader.fieldnames or []
-    if not columns:
-        raise AuditInputError(
-            "the input is empty; the table is probably not built yet, or the export failed"
-        )
     required = (
         convention.key,
         convention.valid_from,
         convention.valid_to,
         convention.current,
     )
+    reader = csv.DictReader(_skip_preamble(handle, required))
+    columns = reader.fieldnames or []
+    if not columns:
+        raise AuditInputError(
+            "the input is empty; the table is probably not built yet, or the export failed"
+        )
     missing = [name for name in required if name not in columns]
     if missing:
         raise AuditInputError(f"missing required column(s): {', '.join(missing)}")

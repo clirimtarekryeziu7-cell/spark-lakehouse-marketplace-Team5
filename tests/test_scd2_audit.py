@@ -244,3 +244,25 @@ def test_cli_rejects_input_it_cannot_audit(
     export.write_text(content, encoding="utf-8")
     assert audit_scd2.main(["--csv", str(export)]) == 2
     assert "Cannot audit the export" in capsys.readouterr().err
+
+
+# What DuckDB printed on stdout before the CSV for a 25-second query in the reporting container.
+PROGRESS_BAR = "\r100% \u2595" + "\u2588" * 60 + "\u258f (00:00:25.52 elapsed)     \n"
+
+
+def test_cli_skips_a_progress_bar_before_the_header(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    export = tmp_path / "scd2.csv"
+    export.write_bytes((PROGRESS_BAR + f"{HEADER}\nE1,2026-01-01,{OPEN},true,Data,50\n").encode())
+    assert audit_scd2.main(["--csv", str(export)]) == 0
+    assert "Skipped 2 line(s) printed before the CSV header" in capsys.readouterr().err
+
+
+def test_without_a_header_line_the_usual_error_stays(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    export = tmp_path / "scd2.csv"
+    export.write_bytes((PROGRESS_BAR + "emp_id,valid_from\nE1,2026-01-01\n").encode())
+    assert audit_scd2.main(["--csv", str(export)]) == 2
+    assert "missing" in capsys.readouterr().err

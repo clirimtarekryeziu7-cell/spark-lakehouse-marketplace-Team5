@@ -393,3 +393,17 @@ def test_cli_says_how_many_examples_it_left_out(tmp_path: Path, capsys: Any) -> 
     export.write_bytes(_csv(_table(days_worked="777")).encode())
     assert audit_leakage.main(["--csv", str(export)]) == 1
     assert "- ... and 55 more" in capsys.readouterr().out
+
+
+# What DuckDB printed on stdout before the CSV for a 25-second query in the reporting container.
+PROGRESS_BAR = "\r100% \u2595" + "\u2588" * 60 + "\u258f (00:00:25.52 elapsed)     \n"
+
+
+def test_cli_skips_a_progress_bar_before_the_header(tmp_path: Path, capsys: Any) -> None:
+    export, test = tmp_path / "churn.csv", tmp_path / "test.csv"
+    export.write_bytes((PROGRESS_BAR + _csv(_table())).encode())
+    test.write_bytes((PROGRESS_BAR + _csv(_later(*APRIL))).encode())
+    assert audit_leakage.main(["--csv", str(export), "--test", str(test)]) == 0
+    captured = capsys.readouterr()
+    assert captured.err.count("Skipped 2 line(s) printed before the CSV header") == 2
+    assert "Leakage Audit Report (60 rows)" in captured.out
