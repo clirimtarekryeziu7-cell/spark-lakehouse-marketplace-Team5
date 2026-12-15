@@ -34,6 +34,9 @@ CATALOG = """
 | Silver | `silver_a` | quarantine routing | – | `bad_row` |
 | Gold | `gold_a` | `input_not_empty_<input>` (`orders`, `people`) | `ERROR` | Has rows |
 | Gold | `gold_a_wave_<n>` | `unique_id` | `ERROR` | Key |
+| Bronze | all with `_bad` (all except `clients`, `orders`) | `corrupt_records` | `WARN` | 0 |
+| Gold | `gold_b` | `not_null_id` | `ERROR` | Key |
+| Gold | `gold_b_wave_<n>` | same checks as `gold_b` | – | Later waves |
 """
 
 
@@ -149,6 +152,7 @@ def test_catalog_skips_other_tables_routing_rows_and_examples() -> None:
         "unique_id",
         "duplicate_rate",
         "input_not_empty_<input>",
+        "corrupt_records",
     }
 
 
@@ -230,3 +234,36 @@ def test_cli_rejects_input_it_cannot_audit(
     document.write_text(catalog, encoding="utf-8")
     assert dq.main(["--csv", str(export), "--catalog", str(document)]) == 2
     assert "Cannot audit the DQ results" in capsys.readouterr().err
+
+
+def test_severity_check_does_not_depend_on_row_order() -> None:
+    rules = dq.parse_catalog(CATALOG)
+    old = _row("duplicate_rate", severity="ERROR", batch_date="2026-01-01")
+    new = _row("duplicate_rate", severity="WARN", batch_date="2026-01-02")
+    for rows in ([old, new], [new, old]):
+        results = {item.name: item for item in dq.audit(rows, rules=rules)}
+        assert results["severity_matches_catalog"].details["examples"] == [
+            "silver_a.duplicate_rate: recorded ERROR, documented WARN"
+        ]
+
+
+def test_all_except_leaves_out_the_named_tables() -> None:
+    rules = dq.parse_catalog(CATALOG)
+
+    def documented(table: str) -> bool:
+        row = _row("corrupt_records", layer="bronze", table_name=table, severity="WARN")
+        return "recorded_rules_documented" not in _hits(row, rules=rules)
+
+    assert documented("invoices")
+    assert not documented("clients")
+    assert not documented("orders")
+
+
+def test_a_later_wave_uses_the_rules_of_its_base_table() -> None:
+    rules = dq.parse_catalog(CATALOG)
+    ok = _row(layer="gold", table_name="gold_b_wave_2")
+    assert _hits(ok, rules=rules) == {}
+    wrong = _row(layer="gold", table_name="gold_b_wave_2", severity="WARN", status="PASS")
+    assert _hits(wrong, rules=rules)["severity_matches_catalog"] == "FAIL"
+    other = _row("surprise", layer="gold", table_name="gold_b_wave_2")
+    assert _hits(other, rules=rules)["recorded_rules_documented"] == "WARN"

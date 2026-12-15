@@ -68,7 +68,9 @@ This pipes the results into [audit_dq_results.py](./scripts/audit_dq_results.py)
 docker compose run --rm --no-deps -T -e PYTHONDONTWRITEBYTECODE=1 reporting python -c "import sys; from reporting.db import read_delta_table as r; r('dq/dq_audit_results').to_csv(sys.stdout, index=False)" | python <skill-dir>/scripts/audit_dq_results.py --catalog docs/architecture.md --require <table>.<check>
 ```
 
-Exit code `0` means no `FAIL`, `1` means at least one, and `2` means the input could not be audited; "the input is empty" usually means no results have been written yet. Use `--json` for structured output.
+Exit code `0` means none of the checks below has a `FAIL` (failed DQ rows in the table do not count), `1` means at least one does, and `2` means the input could not be audited; "the input is empty" usually means no results have been written yet. Use `--json` for structured output.
+
+Rows whose Table cell says "all …" are checked loosely: they cover every table of their layer except the ones named after "except", and `documented_rules_recorded` skips them. A row that says "same checks as `<table>`" (the churn job's later waves) uses that table's rules.
 
 | Check | Severity | What a hit means |
 | :--- | :--- | :--- |

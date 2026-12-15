@@ -37,6 +37,7 @@ If none fits, name the rule after the thing that must hold (`survey_date_matches
 | Existing name | A new rule would be called |
 | :--- | :--- |
 | `orphan_project_id` | `unknown_project_id` |
+| `input_not_empty` (no suffix) | `input_not_empty_<input>` |
 | `unique_grain` | `unique_<key columns>` |
 | `compa_ratio_not_null`, `compa_bucket_not_null` | `not_null_<column>` |
 

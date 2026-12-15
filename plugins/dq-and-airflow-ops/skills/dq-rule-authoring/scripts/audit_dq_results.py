@@ -43,6 +43,7 @@ _SNAKE_CASE = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$")
 _CODE = re.compile(r"`([^`]+)`")
 _PARENTHESES = re.compile(r"\([^()]*\)")
 _PLACEHOLDER = re.compile(r"<[^<>]+>")
+_SAME_AS = re.compile(r"same checks as `([^`]+)`", re.IGNORECASE)
 
 
 class AuditInputError(ValueError):
@@ -68,13 +69,15 @@ class CatalogRule:
     applies_to_all: bool  # the table cell is prose such as "all 10 tables"
     checks: tuple[str, ...]
     severity: str
+    excluded: tuple[str, ...] = ()  # "all except `a`, `b`"
+    same_as: str = ""  # "same checks as `table`": `tables` are other audit names of that table
 
     def covers(self, layer: str, table: str, check: str) -> bool:
-        return (
-            layer == self.layer
-            and (self.applies_to_all or any(_matches(name, table) for name in self.tables))
-            and any(_matches(name, check) for name in self.checks)
-        )
+        if layer != self.layer or not any(_matches(name, check) for name in self.checks):
+            return False
+        if self.applies_to_all:
+            return not any(_matches(name, table) for name in self.excluded)
+        return any(_matches(name, table) for name in self.tables)
 
 
 def _matches(documented: str, actual: str) -> bool:
@@ -121,18 +124,27 @@ def parse_catalog(markdown: str) -> list[CatalogRule]:
         if not columns or len(cells) <= columns["severity"]:
             continue
         severity = cells[columns["severity"]].strip("`").upper()
+        check_cell = cells[columns["check name"]]
+        table_cell = cells[columns["table"]]
+        layer = cells[columns["layer"]].lower()
+        if same_as := _SAME_AS.search(check_cell):
+            # e.g. `gold_employee_churn_features_wave_<n>`: another audit name, same rules.
+            tables = tuple(_CODE.findall(table_cell))
+            rules.append(CatalogRule(layer, tables, False, (), "", same_as=same_as[1]))
+            continue
         # Examples in parentheses, e.g. the inputs of `input_not_empty_<input>`, are not names.
-        checks = tuple(_CODE.findall(_PARENTHESES.sub("", cells[columns["check name"]])))
+        checks = tuple(_CODE.findall(_PARENTHESES.sub("", check_cell)))
         if severity not in ALLOWED_STATUSES or not checks:
             continue  # separator, quarantine routing, or a TODO row
-        table_cell = cells[columns["table"]]
+        _, _, after_except = table_cell.partition("except")
         rules.append(
             CatalogRule(
-                layer=cells[columns["layer"]].lower(),
+                layer=layer,
                 tables=tuple(_CODE.findall(table_cell)),
                 applies_to_all=re.match(r"all\b", table_cell, re.IGNORECASE) is not None,
                 checks=checks,
                 severity=severity,
+                excluded=tuple(_CODE.findall(after_except)),
             )
         )
     if not rules:
@@ -257,22 +269,37 @@ def _check_catalog(
     if rules is None:
         return [CheckResult(name, "SKIP", "No --catalog given.") for name in names]
 
-    recorded = {(r["layer"], r["table_name"], r["check_name"]): r["severity"] for r in rows}
+    # Every severity a rule was recorded with, so the result does not depend on row order.
+    recorded: dict[tuple[str, str, str], set[str]] = defaultdict(set)
+    for row in rows:
+        recorded[row["layer"], row["table_name"], row["check_name"]].add(row["severity"])
+    aliases = [rule for rule in rules if rule.same_as]
+    checked = [rule for rule in rules if not rule.same_as]
     undocumented: list[str] = []
     mismatched: list[str] = []
-    for (layer, table, check), severity in recorded.items():
-        documented = {rule.severity for rule in rules if rule.covers(layer, table, check)}
+    for (layer, table, check), severities in recorded.items():
+        tables = {table} | {
+            alias.same_as
+            for alias in aliases
+            if alias.layer == layer and any(_matches(name, table) for name in alias.tables)
+        }
+        documented = {
+            rule.severity for rule in checked for name in tables if rule.covers(layer, name, check)
+        }
         if not documented:
             undocumented.append(f"{layer}: {table}.{check}")
-        elif severity not in documented:
-            wanted = "/".join(sorted(documented))
-            mismatched.append(f"{table}.{check}: recorded {severity}, documented {wanted}")
+            continue
+        wanted = "/".join(sorted(documented))
+        mismatched += [
+            f"{table}.{check}: recorded {severity}, documented {wanted}"
+            for severity in sorted(severities - documented)
+        ]
 
     # Only tables with at least one result: the others were simply not built for this export.
     seen_tables = {(layer, table) for layer, table, _ in recorded}
     unrecorded = [
         f"{rule.layer}: {table}.{check}"
-        for rule in rules
+        for rule in checked
         if not rule.applies_to_all
         for table in rule.tables
         if (rule.layer, table) in seen_tables
