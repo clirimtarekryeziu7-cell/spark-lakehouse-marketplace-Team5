@@ -71,7 +71,18 @@ def records(stage: dict[str, Any]) -> int:
 
 
 def heavy_stages(stages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    done = [s for s in stages if s.get("status") == "COMPLETE" and records(s) > 0]
+    if not stages:
+        raise SkewError(
+            "This application has no stages. Its event log may be incomplete, "
+            "or the application is still starting."
+        )
+    completed = [s for s in stages if s.get("status") == "COMPLETE"]
+    if not completed:
+        raise SkewError(
+            "No stage of this application is complete. It may still be running, "
+            "or its event log may be incomplete."
+        )
+    done = [s for s in completed if records(s) > 0]
     if not done:
         raise SkewError("No completed stage read any records in this application.")
     top = max(records(s) for s in done)
@@ -240,6 +251,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if not args.list and len(args.apps) not in (1, 2):
         parser.error("give one or two application ids, or --list")
+    if len(args.apps) == 1 and args.optimized_stage is not None:
+        parser.error("--optimized-stage needs a second application id (the optimized run)")
     return args
 
 

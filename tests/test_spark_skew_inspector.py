@@ -139,6 +139,36 @@ def test_problems_are_explained(argv: list[str], capsys: pytest.CaptureFixture[s
     assert capsys.readouterr().err.startswith("ERROR:")
 
 
+def test_optimized_stage_needs_a_second_application(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        skew.main(["a", "--optimized-stage", "2"], fetch=fake(a=BEFORE))
+    assert stopped.value.code == 2
+    assert "--optimized-stage needs a second application id" in capsys.readouterr().err
+    # With two ids the option is still allowed.
+    assert skew.main(["a", "b", "--optimized-stage", "5"], fetch=fake(a=BEFORE, b=AFTER)) == 0
+
+
+@pytest.mark.parametrize(
+    ("stages", "words"),
+    [
+        ([], "no stages"),
+        (
+            [stage(1, 5, input_records=100, status="ACTIVE")],
+            "No stage of this application is complete",
+        ),
+        ([stage(1, 5, input_records=0)], "No completed stage read any records"),
+    ],
+    ids=["no stages", "none complete", "complete but no records"],
+)
+def test_an_unfinished_application_is_explained(
+    stages: list[dict], words: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert skew.main(["a"], fetch=fake(a={**AFTER, "stages": stages})) == 2
+    err = capsys.readouterr().err
+    assert words in err
+    assert ("event log" in err) == (words != "No completed stage read any records")
+
+
 @pytest.mark.parametrize("url", ["http://127.0.0.1:1", "file:///etc/passwd"])
 def test_unreachable_or_odd_url(url: str, capsys: pytest.CaptureFixture[str]) -> None:
     assert skew.main(["--list", "--url", url]) == 2
