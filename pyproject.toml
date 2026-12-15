@@ -1,7 +1,7 @@
 [project]
 name = "spark-lakehouse-marketplace"
-version = "0.1.0"
-description = "Cross-harness agent plugin & skill marketplace scaffold for spark-lakehouse-starter."
+version = "1.0.0"
+description = "Cross-harness agent plugin & skill marketplace for spark-lakehouse-starter."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []
@@ -10,12 +10,18 @@ dependencies = []
 dev = [
     "pytest>=8.0.0",
     "ruff>=0.7.0",
+    # Only for tests that run the skills' SQL; the skill scripts stay standard-library only.
+    # Same lower bound as the reporting image of spark-lakehouse-starter.
+    "duckdb>=1.1.0",
 ]
 
 [dependency-groups]
 dev = [
     "pytest>=8.0.0",
     "ruff>=0.7.0",
+    # Only for tests that run the skills' SQL; the skill scripts stay standard-library only.
+    # Same lower bound as the reporting image of spark-lakehouse-starter.
+    "duckdb>=1.1.0",
 ]
 
 [tool.pytest.ini_options]

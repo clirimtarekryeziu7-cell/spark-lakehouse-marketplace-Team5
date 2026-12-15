@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import shutil
+import sys
 from pathlib import Path
 
 from scripts.validate_marketplace import AGENT_PLUGINS_SCHEMA, validate_repository
@@ -34,6 +36,35 @@ def test_repository_is_valid() -> None:
     assert summary.plugin_count == 4
     assert summary.skill_count == 9
     assert summary.catalog_count == 5
+
+
+def test_skill_scripts_import_only_the_standard_library() -> None:
+    """Skill scripts must run without installing anything (AGENTS.md rule 10).
+
+    The dev dependencies include DuckDB for the tests, so an `import duckdb` in a script would
+    otherwise pass every test.
+    """
+    scripts = sorted(REPO_ROOT.glob("plugins/*/skills/*/scripts/*.py"))
+    assert scripts
+    offenders = []
+    for script in scripts:
+        tree = ast.parse(script.read_text(encoding="utf-8"))
+        modules = {
+            alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Import)
+            for alias in node.names
+        } | {
+            node.module
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.module and node.level == 0
+        }
+        offenders += [
+            f"{script.relative_to(REPO_ROOT).as_posix()}: {name}"
+            for name in sorted(modules)
+            if name.split(".")[0] not in sys.stdlib_module_names | {"__future__"}
+        ]
+    assert offenders == []
 
 
 def test_rejects_disallowed_plugin_json_key(tmp_path: Path) -> None:
