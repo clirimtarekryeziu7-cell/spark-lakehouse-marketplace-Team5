@@ -215,11 +215,15 @@ def _missing(columns: Iterable[str], *needed: str) -> str | None:
     return f"Not in the export: {', '.join(absent)}." if absent else None
 
 
-def _check_key(rows: Sequence[Row]) -> CheckResult:
-    counts = Counter(row.name for row in rows)
+def _check_key(rows: Sequence[Row], baseline: Sequence[Row] = ()) -> CheckResult:
+    """Also checks the baseline: a duplicate there would look like a changed feature."""
+    offenders = []
+    for source, prefix in ((rows, ""), (baseline, "baseline ")):
+        counts = Counter(row.name for row in source)
+        offenders += [f"{prefix}{name}: {n} rows" for name, n in sorted(counts.items()) if n > 1]
     return _result(
         "unique_snapshot_key",
-        [f"{name}: {count} rows" for name, count in sorted(counts.items()) if count > 1],
+        offenders,
         "One row per employee and snapshot.",
         "employee(s) appear more than once in a snapshot.",
     )
@@ -677,7 +681,7 @@ def audit(
     if not rows:
         return results
     results += [
-        _check_key(rows),
+        _check_key(rows, old_rows),
         _check_cutoff(rows, columns),
         _check_label_window(rows, columns, horizon_days),
         _check_observed(rows, columns),
@@ -797,8 +801,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Leakage Audit Report ({len(rows)} rows)")
         for item in results:
             print(f"[{item.status}] {item.name}: {item.summary}")
-            for example in item.details.get("examples", []):
+            examples = item.details.get("examples", [])
+            for example in examples:
                 print(f"       - {example}")
+            if (hidden := item.details.get("count", 0) - len(examples)) > 0:
+                print(f"       - ... and {hidden} more")
     return 1 if any(item.status == "FAIL" for item in results) else 0
 
 

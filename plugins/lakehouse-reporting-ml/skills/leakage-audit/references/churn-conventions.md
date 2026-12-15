@@ -11,7 +11,7 @@ Team5's definitions for `gold_employee_churn_features` and its later test snapsh
 | As-of date | Cut-off − 1. Attributes are the ones valid on this day | 2026-01-16 | 2026-02-27 |
 | Label window | 90 days: cut-off to cut-off + 89 | to 2026-04-16 | to 2026-05-28 |
 
-The wave's end is read from the data. With only 14 days loaded, the last survey so far is Jan 14, so the cut-off is still Jan 15. Such a snapshot is fine for testing the job, but not for training, and not as a baseline.
+The wave's end is read from the data. While the wave is not fully loaded, the cut-off comes out earlier: with data up to Jan 14, the last survey so far is Jan 14 and the cut-off is Jan 15. Such a snapshot is fine for testing the job, but not for training, and not as a baseline.
 
 **Later snapshots** for a model test have a cut-off chosen by date, not by a wave. They use the latest wave that ended before that date and go to `gold_employee_churn_features_eval`, one partition per `cutoff_date`. All of them can have the same `snapshot_wave`, so the cut-off identifies them.
 

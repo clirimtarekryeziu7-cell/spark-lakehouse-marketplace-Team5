@@ -380,3 +380,16 @@ def test_cli_compares_a_test_export_keyed_by_cutoff(tmp_path: Path, capsys: Any)
     test.write_bytes(b"")
     assert audit_leakage.main(["--csv", str(train), "--test", str(test)]) == 2
     assert "Cannot audit the test export" in capsys.readouterr().err
+
+
+def test_a_duplicate_in_the_baseline_is_a_key_problem() -> None:
+    baseline = [*_table(), _row(0, total_hours="99")]
+    results = _run(_table(), baseline=baseline)
+    assert results["unique_snapshot_key"].details["examples"] == ["baseline E000 / wave 1: 2 rows"]
+
+
+def test_cli_says_how_many_examples_it_left_out(tmp_path: Path, capsys: Any) -> None:
+    export = tmp_path / "churn.csv"
+    export.write_bytes(_csv(_table(days_worked="777")).encode())
+    assert audit_leakage.main(["--csv", str(export)]) == 1
+    assert "- ... and 55 more" in capsys.readouterr().out
