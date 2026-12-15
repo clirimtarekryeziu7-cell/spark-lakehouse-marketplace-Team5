@@ -47,6 +47,8 @@ KNOWN_COMMANDS = {
     "unit-tests": ["uv sync --frozen --dev", "uv run pytest -v"],
 }
 GITLEAKS_COMMAND = "gitleaks git --verbose --redact --config .gitleaks.toml ."
+# The scan runs whatever the workflow lists; these are only compared, so a change is noticed.
+SEMGREP_CONFIGS = ["p/python", "p/dockerfile", "p/docker-compose", "p/secrets"]
 TRIVY_SETTINGS = [
     "scan-type: fs",
     "scan-ref: .",
@@ -174,7 +176,7 @@ def drift(jobs: dict) -> list[str]:
     if "gitleaks" in jobs and GITLEAKS_COMMAND not in jobs["gitleaks"]["run"]:
         out.append("gitleaks: the scan command changed")
     if "semgrep" in jobs:
-        configs = " ".join(f"--config {c}" for c in semgrep_configs(jobs))
+        configs = " ".join(f"--config {c}" for c in SEMGREP_CONFIGS)
         if jobs["semgrep"]["run"] != [f"semgrep scan {configs} --error --metrics=off"]:
             out.append("semgrep: the scan command changed")
     if "trivy" in jobs:

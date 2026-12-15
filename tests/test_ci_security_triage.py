@@ -48,6 +48,8 @@ jobs:
       - run: |
           semgrep scan \\
             --config p/python \\
+            --config p/dockerfile \\
+            --config p/docker-compose \\
             --config p/secrets \\
             --error \\
             --metrics=off
@@ -128,7 +130,7 @@ def statuses(output: str) -> dict[str, str]:
 def test_the_course_workflow_is_reproduced() -> None:
     jobs = ci.parse_workflow(WORKFLOW)
     assert ci.drift(jobs) == []
-    assert ci.semgrep_configs(jobs) == ["p/python", "p/secrets"]
+    assert ci.semgrep_configs(jobs) == ci.SEMGREP_CONFIGS
     assert jobs["gitleaks"]["env"] == ["8.30.1"]
 
 
@@ -139,6 +141,8 @@ def test_the_course_workflow_is_reproduced() -> None:
         ("  trivy:", "  mypy:\n    steps:\n      - run: mypy .\n  trivy:", "job `mypy`"),
         ("severity: CRITICAL,HIGH", "severity: CRITICAL", "trivy: the scan settings"),
         ("--error ", "", "semgrep: the scan command"),
+        ("--config p/secrets", "--config p/ci", "semgrep: the scan command"),
+        ("            --config p/dockerfile \\\n", "", "semgrep: the scan command"),
         ("trivy-action@v0.36.0", "trivy-action@v0.99.0", "the action is no longer"),
     ],
 )
