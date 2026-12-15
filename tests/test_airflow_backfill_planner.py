@@ -236,3 +236,17 @@ def test_runs_saved_by_powershell_5_are_read(tmp_path: Path, capsys: Any) -> Non
         runs.main(["--start", "2026-01-01", "--end", "2026-01-01", "--runs-json", str(broken)]) == 2
     )
     assert "cannot read" in capsys.readouterr().err
+
+
+def test_a_failed_saturday_does_not_redo_sunday() -> None:
+    # Sunday takes Friday's rate, not Saturday's: only the Saturday itself is redone.
+    observed = [
+        _run("2026-01-02", "success"),
+        _run("2026-01-03", "failed"),
+        _run("2026-01-04", "success"),
+    ]
+    report = runs.build_report(observed, date(2026, 1, 2), date(2026, 1, 4), "dag", "svc")
+    assert report.redo_after_problem == []
+    assert report.rerun_commands[0].endswith(
+        "--start-date 2026-01-03 --end-date 2026-01-03 --reset-dagruns -y"
+    )

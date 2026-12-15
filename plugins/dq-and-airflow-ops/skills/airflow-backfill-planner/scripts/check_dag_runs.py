@@ -8,9 +8,9 @@ in date order, with an estimate of their run time.
 What a failed or missing date makes wrong: Bronze, Silver facts and Gold are per date or rebuilt
 from all dates on every run (SCD2, Gold marts), so they heal when the date is re-run. The one
 thing a date hands to the next is the forward-filled `fx_rates`: a weekend (or holiday) takes the
-last weekday's rate. So each failed or missing date is re-run together with the finished non-weekday
-dates right after it, up to the next weekday, even past `--end`. Nothing is triggered or changed.
-Standard library only.
+last weekday's rate. So each failed or missing weekday is re-run together with the finished weekend
+dates right after it, even past `--end`. Only Airflow runs are seen: dates loaded another way (for
+example a range runner) show as missing. Nothing is triggered or changed. Standard library only.
 """
 
 from __future__ import annotations
@@ -84,7 +84,10 @@ def show_ranges(days: Sequence[str]) -> str:
 
 def carried_over(problem: str, states: dict[str, str]) -> list[str]:
     """Finished weekend dates right after `problem`: they forward-filled its FX rates."""
-    out, day = [], date.fromisoformat(problem) + timedelta(1)
+    out, day = [], date.fromisoformat(problem)
+    if day.weekday() >= 5:
+        return out  # a weekend date has no rate of its own: the next days take Friday's
+    day += timedelta(1)
     while day.weekday() >= 5 and states.get(day.isoformat()) == "success":
         out.append(day.isoformat())
         day += timedelta(1)
