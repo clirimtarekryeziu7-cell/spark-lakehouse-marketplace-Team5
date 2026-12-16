@@ -33,9 +33,8 @@ DEFAULT_DAG = "medallion_daily_pipeline"
 DEFAULT_SERVICE = "airflow-scheduler"
 # Above this many dates, Airflow is too slow (one Spark start per task): use run_backfill.py.
 RUNNER_FROM_DATES = 15
-# run_backfill.py's folder when none is given: a separate folder, never Airflow's own lakehouse/
-# (runbook §4). The holdout goes into the same folder as the 200 days.
-DEFAULT_RUNNER_ROOT = "/opt/workspace/lakehouse/full200"
+# run_backfill.py needs its own folder, never Airflow's lakehouse/ (runbook §4); you name it.
+RUNNER_ROOT_PLACEHOLDER = "/opt/workspace/lakehouse/<folder>"
 # Churn wave 2 labels are known for everyone once this date is loaded (runbook §4).
 WAVE_2_LABELS_COMPLETE = date(2026, 5, 28)
 
@@ -117,7 +116,7 @@ def make_plan(
         raise ValueError("chunk size must be at least 1 day")
     all_days = days(start, end)
     use_runner = len(all_days) >= RUNNER_FROM_DATES
-    runner_root = lakehouse_root or DEFAULT_RUNNER_ROOT
+    runner_root = lakehouse_root or RUNNER_ROOT_PLACEHOLDER
     weekdays = [d for d in all_days if d.weekday() < 5]
     chunks = []
     for i in range(0, len(all_days), chunk_days):
@@ -180,19 +179,18 @@ def make_plan(
         rerun_one_date=backfill_command(start, start, dag, service, rerun=True),
         runner_command=runner_command(start, end, runner_root) if use_runner else None,
         # The runner loads into its own folder; Airflow into the project's lakehouse/.
+        # Short ranges run in Airflow, which always uses the project's lakehouse/.
         sanity_command=sanity_command(
-            start, end, _host_path(runner_root if use_runner else lakehouse_root)
+            start, end, _host_path(runner_root) if use_runner else "lakehouse"
         ),
         notes=notes,
     )
 
 
-def _host_path(lakehouse_root: str | None) -> str:
+def _host_path(lakehouse_root: str) -> str:
     """The lakehouse folder as seen from the project folder on your machine."""
     prefix = "/opt/workspace/"
-    if lakehouse_root and lakehouse_root.startswith(prefix):
-        return lakehouse_root[len(prefix) :]
-    return lakehouse_root or "lakehouse"
+    return lakehouse_root[len(prefix) :] if lakehouse_root.startswith(prefix) else lakehouse_root
 
 
 def format_plan(plan: Plan, minutes_per_date: float) -> str:
@@ -216,7 +214,7 @@ def format_plan(plan: Plan, minutes_per_date: float) -> str:
             ),
             "After a stop, run the same command again: finished dates are skipped.",
             "It loads into its own folder (--lakehouse-root), never Airflow's lakehouse/; put the",
-            "holdout into the same folder as the 200 days.",
+            "holdout into the same folder as the dates before it.",
             f"  {plan.runner_command}",
         ]
         if plan.sanity_command:
@@ -271,7 +269,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--lakehouse-root",
         help="folder inside the container that run_backfill.py loads into "
-        f"(default {DEFAULT_RUNNER_ROOT}; never Airflow's own lakehouse/)",
+        "(never Airflow's own lakehouse/; without it the command shows "
+        f"{RUNNER_ROOT_PLACEHOLDER} to fill in)",
     )
     parser.add_argument("--json", action="store_true", help="print the plan as JSON")
     return parser

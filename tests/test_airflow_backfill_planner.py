@@ -258,13 +258,13 @@ def test_long_ranges_get_the_runner_and_the_sanity_check() -> None:
         date(2026, 7, 19),
         minutes_per_date=30,
         chunk_days=7,
-        lakehouse_root="/opt/workspace/lakehouse/full200",
+        lakehouse_root="/opt/workspace/lakehouse/backfill",
     )
     assert dev.runner_command is not None
     assert "run_backfill.py --start-date 2026-01-01 --end-date 2026-07-19" in dev.runner_command
-    assert dev.runner_command.endswith("--lakehouse-root /opt/workspace/lakehouse/full200")
+    assert dev.runner_command.endswith("--lakehouse-root /opt/workspace/lakehouse/backfill")
     assert dev.sanity_command == (
-        "uv run python scripts/check_sanity_counts.py lakehouse/full200 --days 200"
+        "uv run python scripts/check_sanity_counts.py lakehouse/backfill --days 200"
     )
     text = plan.format_plan(dev, 30)
     assert "Start with an empty lakehouse folder." in text
@@ -282,18 +282,24 @@ def test_short_ranges_stay_with_airflow() -> None:
     assert "check_sanity_counts.py lakehouse --days 14" in text  # shown without the runner too
 
 
-def test_the_runner_never_defaults_to_airflows_folder() -> None:
+def test_the_runner_folder_is_yours_to_name() -> None:
     dev = plan.make_plan(date(2026, 1, 1), date(2026, 7, 19), minutes_per_date=30, chunk_days=7)
     assert dev.runner_command is not None
-    assert dev.runner_command.endswith("--lakehouse-root /opt/workspace/lakehouse/full200")
+    assert dev.runner_command.endswith("--lakehouse-root /opt/workspace/lakehouse/<folder>")
     assert dev.sanity_command == (
-        "uv run python scripts/check_sanity_counts.py lakehouse/full200 --days 200"
+        "uv run python scripts/check_sanity_counts.py lakehouse/<folder> --days 200"
     )
-    holdout = plan.make_plan(
-        date(2026, 7, 20), date(2026, 9, 27), minutes_per_date=30, chunk_days=7
+    # Short ranges run in Airflow's lakehouse/, whatever --lakehouse-root says.
+    short = plan.make_plan(
+        date(2026, 1, 1),
+        date(2026, 1, 14),
+        minutes_per_date=30,
+        chunk_days=7,
+        lakehouse_root="/opt/workspace/lakehouse/mine",
     )
-    assert holdout.runner_command is not None
-    assert holdout.runner_command.endswith("--lakehouse-root /opt/workspace/lakehouse/full200")
+    assert (
+        short.sanity_command == "uv run python scripts/check_sanity_counts.py lakehouse --days 14"
+    )
 
 
 def test_holdout_notes_the_first_date_wait_and_the_evaluation_snapshot() -> None:
