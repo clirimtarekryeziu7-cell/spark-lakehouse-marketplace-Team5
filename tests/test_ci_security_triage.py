@@ -48,6 +48,8 @@ jobs:
       - run: |
           semgrep scan \\
             --config p/python \\
+            --config p/dockerfile \\
+            --config p/docker-compose \\
             --config p/secrets \\
             --error \\
             --metrics=off
@@ -128,7 +130,7 @@ def statuses(output: str) -> dict[str, str]:
 def test_the_course_workflow_is_reproduced() -> None:
     jobs = ci.parse_workflow(WORKFLOW)
     assert ci.drift(jobs) == []
-    assert ci.semgrep_configs(jobs) == ["p/python", "p/secrets"]
+    assert ci.semgrep_configs(jobs) == ci.SEMGREP_CONFIGS
     assert jobs["gitleaks"]["env"] == ["8.30.1"]
 
 
@@ -139,6 +141,8 @@ def test_the_course_workflow_is_reproduced() -> None:
         ("  trivy:", "  mypy:\n    steps:\n      - run: mypy .\n  trivy:", "job `mypy`"),
         ("severity: CRITICAL,HIGH", "severity: CRITICAL", "trivy: the scan settings"),
         ("--error ", "", "semgrep: the scan command"),
+        ("--config p/secrets", "--config p/ci", "semgrep: the scan command"),
+        ("            --config p/dockerfile \\\n", "", "semgrep: the scan command"),
         ("trivy-action@v0.36.0", "trivy-action@v0.99.0", "the action is no longer"),
     ],
 )
@@ -190,6 +194,30 @@ def test_skipped_checks_are_never_reported_as_success(
     out = capsys.readouterr().out
     assert "INCOMPLETE" in out and "ALL CHECKS PASSED" not in out
     assert statuses(out)["pytest"] == "SKIPPED"
+
+
+def test_a_bash_that_cannot_run_skips_the_syntax_step(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """On Windows without WSL, `bash` exists but fails for every command."""
+    broken = (
+        "bash -c",
+        ci.Done(1, err="Windows Subsystem for Linux has no installed distributions"),
+    )
+    tools = Tools(broken, ("bash -n", ci.Done(1, err="no distributions")))
+    ci.main(["--project", str(project)], run=tools)
+    out = capsys.readouterr().out
+    assert statuses(out)["bash -n scripts/download_data.sh"] == "SKIPPED"
+    assert "needs WSL" in out
+    assert not any(c.startswith("bash -n") for c in tools.calls)
+
+
+def test_a_working_bash_still_fails_a_broken_script(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tools = Tools(("bash -n", ci.Done(2, err="syntax error near unexpected token")))
+    assert ci.main(["--project", str(project)], run=tools) == 1
+    assert statuses(capsys.readouterr().out)["bash -n scripts/download_data.sh"] == "FAIL"
 
 
 def test_everything_passing(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
