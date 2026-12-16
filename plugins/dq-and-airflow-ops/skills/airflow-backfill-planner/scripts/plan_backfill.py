@@ -33,6 +33,9 @@ DEFAULT_DAG = "medallion_daily_pipeline"
 DEFAULT_SERVICE = "airflow-scheduler"
 # Above this many dates, Airflow is too slow (one Spark start per task): use run_backfill.py.
 RUNNER_FROM_DATES = 15
+# run_backfill.py's folder when none is given: a separate folder, never Airflow's own lakehouse/
+# (runbook §4). The holdout goes into the same folder as the 200 days.
+DEFAULT_RUNNER_ROOT = "/opt/workspace/lakehouse/full200"
 # Churn wave 2 labels are known for everyone once this date is loaded (runbook §4).
 WAVE_2_LABELS_COMPLETE = date(2026, 5, 28)
 
@@ -77,13 +80,13 @@ def backfill_command(start: date, end: date, dag: str, service: str, rerun: bool
     return cmd + (" --reset-dagruns -y" if rerun else "")
 
 
-def runner_command(start: date, end: date, lakehouse_root: str | None) -> str:
-    cmd = (
+def runner_command(start: date, end: date, lakehouse_root: str) -> str:
+    return (
         'docker compose run --rm --no-deps -e SPARK_MASTER_URL="local[8]" spark-master python3 '
         "/opt/workspace/spark_jobs/run_backfill.py "
-        f"--start-date {start.isoformat()} --end-date {end.isoformat()} --driver-memory 6g"
+        f"--start-date {start.isoformat()} --end-date {end.isoformat()} --driver-memory 6g "
+        f"--lakehouse-root {lakehouse_root}"
     )
-    return cmd + (f" --lakehouse-root {lakehouse_root}" if lakehouse_root else "")
 
 
 def sanity_command(start: date, end: date, host_lakehouse: str) -> str | None:
@@ -113,6 +116,8 @@ def make_plan(
     if chunk_days < 1:
         raise ValueError("chunk size must be at least 1 day")
     all_days = days(start, end)
+    use_runner = len(all_days) >= RUNNER_FROM_DATES
+    runner_root = lakehouse_root or DEFAULT_RUNNER_ROOT
     weekdays = [d for d in all_days if d.weekday() < 5]
     chunks = []
     for i in range(0, len(all_days), chunk_days):
@@ -173,12 +178,11 @@ def make_plan(
         estimated_hours=round(len(all_days) * minutes_per_date / 60, 1),
         chunks=chunks,
         rerun_one_date=backfill_command(start, start, dag, service, rerun=True),
-        runner_command=(
-            runner_command(start, end, lakehouse_root)
-            if len(all_days) >= RUNNER_FROM_DATES
-            else None
+        runner_command=runner_command(start, end, runner_root) if use_runner else None,
+        # The runner loads into its own folder; Airflow into the project's lakehouse/.
+        sanity_command=sanity_command(
+            start, end, _host_path(runner_root if use_runner else lakehouse_root)
         ),
-        sanity_command=sanity_command(start, end, _host_path(lakehouse_root)),
         notes=notes,
     )
 
@@ -211,6 +215,8 @@ def format_plan(plan: Plan, minutes_per_date: float) -> str:
                 else "Run it on the lakehouse that already has the dates before it."
             ),
             "After a stop, run the same command again: finished dates are skipped.",
+            "It loads into its own folder (--lakehouse-root), never Airflow's lakehouse/; put the",
+            "holdout into the same folder as the 200 days.",
             f"  {plan.runner_command}",
         ]
         if plan.sanity_command:
@@ -233,6 +239,12 @@ def format_plan(plan: Plan, minutes_per_date: float) -> str:
         "date before it. Fix the cause, then run check_dag_runs.py: it prints the dates to",
         "re-run. Never add --continue-on-failures (Gold would quietly miss the failed date).",
     ]
+    if plan.sanity_command and not plan.runner_command:
+        lines += [
+            "",
+            "When it is done, check it against SANITY_CHECKS:",
+            f"  {plan.sanity_command}",
+        ]
     lines += [f"Note: {n}" for n in plan.notes]
     return "\n".join(lines)
 
@@ -258,8 +270,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--service", default=DEFAULT_SERVICE, help="compose service with Airflow")
     parser.add_argument(
         "--lakehouse-root",
-        help="lakehouse folder inside the container for run_backfill.py, "
-        "e.g. /opt/workspace/lakehouse/full200 (default: the project's lakehouse)",
+        help="folder inside the container that run_backfill.py loads into "
+        f"(default {DEFAULT_RUNNER_ROOT}; never Airflow's own lakehouse/)",
     )
     parser.add_argument("--json", action="store_true", help="print the plan as JSON")
     return parser

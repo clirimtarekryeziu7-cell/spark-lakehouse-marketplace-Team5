@@ -277,7 +277,23 @@ def test_short_ranges_stay_with_airflow() -> None:
     assert (
         short.sanity_command == "uv run python scripts/check_sanity_counts.py lakehouse --days 14"
     )
-    assert "run_backfill.py" not in plan.format_plan(short, 30)
+    text = plan.format_plan(short, 30)
+    assert "run_backfill.py" not in text
+    assert "check_sanity_counts.py lakehouse --days 14" in text  # shown without the runner too
+
+
+def test_the_runner_never_defaults_to_airflows_folder() -> None:
+    dev = plan.make_plan(date(2026, 1, 1), date(2026, 7, 19), minutes_per_date=30, chunk_days=7)
+    assert dev.runner_command is not None
+    assert dev.runner_command.endswith("--lakehouse-root /opt/workspace/lakehouse/full200")
+    assert dev.sanity_command == (
+        "uv run python scripts/check_sanity_counts.py lakehouse/full200 --days 200"
+    )
+    holdout = plan.make_plan(
+        date(2026, 7, 20), date(2026, 9, 27), minutes_per_date=30, chunk_days=7
+    )
+    assert holdout.runner_command is not None
+    assert holdout.runner_command.endswith("--lakehouse-root /opt/workspace/lakehouse/full200")
 
 
 def test_holdout_notes_the_first_date_wait_and_the_evaluation_snapshot() -> None:
