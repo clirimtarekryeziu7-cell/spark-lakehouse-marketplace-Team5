@@ -25,7 +25,7 @@
     {
       "name": "lakehouse-reporting-ml",
       "source": "./plugins/lakehouse-reporting-ml",
-      "description": "Gold mart KPI verification against SANITY_CHECKS, reporting-layer checks, and a churn target-leakage audit that also checks the out-of-time test."
+      "description": "Gold mart KPI verification against SANITY_CHECKS and the architecture doc, reporting-layer checks, and a churn target-leakage audit that also checks the out-of-time test."
     }
   ]
 }

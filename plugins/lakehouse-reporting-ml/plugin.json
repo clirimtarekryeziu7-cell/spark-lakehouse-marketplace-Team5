@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "lakehouse-reporting-ml",
   "version": "1.0.0",
-  "description": "Gold mart KPI verification against SANITY_CHECKS, reporting-layer checks, and a churn target-leakage audit that also checks the out-of-time test.",
+  "description": "Gold mart KPI verification against SANITY_CHECKS and the architecture doc, reporting-layer checks, and a churn target-leakage audit that also checks the out-of-time test.",
   "author": {
     "name": "CorpTech Lakehouse Course Team 5",
     "url": "https://github.com/clirimtarekryeziu7-cell/spark-lakehouse-marketplace-Team5"
