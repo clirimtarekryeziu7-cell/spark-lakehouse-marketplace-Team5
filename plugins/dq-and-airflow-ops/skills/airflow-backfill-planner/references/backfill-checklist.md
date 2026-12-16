@@ -24,7 +24,10 @@ Survey waves: 2026-01-09 – 01-16 and 2026-02-20 – 02-27.
 ## 2. Plan the range
 
 - [ ] Time one date and run `plan_backfill.py` with that number. Write the estimate down.
-- [ ] Measured on this project: **24–36 min per date** in Airflow (most of it starting Spark once per task), and about **35 s per date** with one Spark session for all dates (`run_backfill.py`: 200 days in about 2 h).
+- [ ] Measured on this project: **24–36 min per date** in Airflow on Jan 8–10 (most of it starting Spark once per task), but **3 h 50 min** for Jul 19 on the full 200 days on Windows (Delta files read through the Docker folder). With `run_backfill.py`, one Spark session for all dates: 36 s per date on a MacBook Air M4 (200 days in about 2 h), 3–6 min per date on a 4-core laptop.
+- [ ] More than about 14 dates: load them with `run_backfill.py` (runbook §4, `plan_backfill.py` prints the command), check with `scripts/check_sanity_counts.py`, and run a few dates through Airflow as evidence.
+- [ ] Manual steps the DAG does not do: churn wave 2 (`build_employee_churn_features.py --cutoff-wave 2`, once 2026-05-28 is loaded) and, after the holdout, the evaluation snapshot (`--batch-date 2026-09-27 --cutoff-date 2026-07-20 --label-days 70`).
+- [ ] Holdout: if the latest Airflow run before 2026-07-20 did not succeed, the first holdout date waits forever. Check `list-runs` and add `--ignore-first-depends-on-past` (`-I`) to the first holdout backfill.
 - [ ] If the estimate is longer than you have, choose before starting:
   - run the range in chunks over several sessions (the checker shows where to resume), or
   - run a shorter range through Airflow as proof that the DAG works, and the rest with the jobs' own range runners, recording which way each date ran, or

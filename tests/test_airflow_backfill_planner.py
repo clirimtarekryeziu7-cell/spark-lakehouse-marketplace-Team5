@@ -250,3 +250,59 @@ def test_a_failed_saturday_does_not_redo_sunday() -> None:
     assert report.rerun_commands[0].endswith(
         "--start-date 2026-01-03 --end-date 2026-01-03 --reset-dagruns -y"
     )
+
+
+def test_long_ranges_get_the_runner_and_the_sanity_check() -> None:
+    dev = plan.make_plan(
+        date(2026, 1, 1),
+        date(2026, 7, 19),
+        minutes_per_date=30,
+        chunk_days=7,
+        lakehouse_root="/opt/workspace/lakehouse/full200",
+    )
+    assert dev.runner_command is not None
+    assert "run_backfill.py --start-date 2026-01-01 --end-date 2026-07-19" in dev.runner_command
+    assert dev.runner_command.endswith("--lakehouse-root /opt/workspace/lakehouse/full200")
+    assert dev.sanity_command == (
+        "uv run python scripts/check_sanity_counts.py lakehouse/full200 --days 200"
+    )
+    text = plan.format_plan(dev, 30)
+    assert "Start with an empty lakehouse folder." in text
+    assert "not Airflow runs" in text
+
+
+def test_short_ranges_stay_with_airflow() -> None:
+    short = plan.make_plan(date(2026, 1, 1), date(2026, 1, 14), minutes_per_date=30, chunk_days=7)
+    assert short.runner_command is None
+    assert (
+        short.sanity_command == "uv run python scripts/check_sanity_counts.py lakehouse --days 14"
+    )
+    assert "run_backfill.py" not in plan.format_plan(short, 30)
+
+
+def test_holdout_notes_the_first_date_wait_and_the_evaluation_snapshot() -> None:
+    holdout = plan.make_plan(
+        date(2026, 7, 20), date(2026, 9, 27), minutes_per_date=30, chunk_days=7
+    )
+    notes = " ".join(holdout.notes)
+    assert "--ignore-first-depends-on-past" in notes
+    assert "--cutoff-date 2026-07-20 --label-days 70" in notes
+    assert "--cutoff-wave 2" not in notes
+    assert holdout.sanity_command is None  # SANITY_CHECKS has no holdout counts
+    assert "already has the dates before it" in plan.format_plan(holdout, 30)
+
+
+def test_churn_wave_2_note_once_its_labels_are_loaded() -> None:
+    def notes(start: date, end: date) -> str:
+        return " ".join(plan.make_plan(start, end, minutes_per_date=30, chunk_days=7).notes)
+
+    assert "--cutoff-wave 2" in notes(date(2026, 1, 1), date(2026, 7, 19))
+    assert "--cutoff-wave 2" in notes(date(2026, 6, 1), date(2026, 6, 7))
+    assert "--cutoff-wave 2" not in notes(date(2026, 1, 1), date(2026, 5, 27))
+
+
+def test_the_estimate_names_the_measured_times() -> None:
+    notes = " ".join(
+        plan.make_plan(date(2026, 1, 8), date(2026, 1, 10), minutes_per_date=30, chunk_days=7).notes
+    )
+    assert "24-36 min per date" in notes and "3 h 50 min" in notes

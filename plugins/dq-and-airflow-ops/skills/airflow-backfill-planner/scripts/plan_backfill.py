@@ -3,7 +3,10 @@
 
 For a range it prints what the course data delivers on those dates (weekday `fx_rates`, survey
 waves), an estimate of the run time from your own measured minutes per date, and the backfill
-commands split into chunks you can run, check and resume one at a time. Standard library only.
+commands split into chunks you can run, check and resume one at a time. For long ranges it also
+prints the `run_backfill.py` command (the same jobs and gates in one Spark session, runbook §4),
+and the manual steps the DAG does not do: churn wave 2 and the holdout evaluation snapshot.
+Standard library only.
 """
 
 from __future__ import annotations
@@ -28,6 +31,10 @@ SURVEY_WAVES = (
 )
 DEFAULT_DAG = "medallion_daily_pipeline"
 DEFAULT_SERVICE = "airflow-scheduler"
+# Above this many dates, Airflow is too slow (one Spark start per task): use run_backfill.py.
+RUNNER_FROM_DATES = 15
+# Churn wave 2 labels are known for everyone once this date is loaded (runbook §4).
+WAVE_2_LABELS_COMPLETE = date(2026, 5, 28)
 
 
 @dataclass(frozen=True)
@@ -49,6 +56,8 @@ class Plan:
     estimated_hours: float
     chunks: list[Chunk]
     rerun_one_date: str
+    runner_command: str | None
+    sanity_command: str | None
     notes: list[str]
 
 
@@ -68,6 +77,25 @@ def backfill_command(start: date, end: date, dag: str, service: str, rerun: bool
     return cmd + (" --reset-dagruns -y" if rerun else "")
 
 
+def runner_command(start: date, end: date, lakehouse_root: str | None) -> str:
+    cmd = (
+        'docker compose run --rm --no-deps -e SPARK_MASTER_URL="local[8]" spark-master python3 '
+        "/opt/workspace/spark_jobs/run_backfill.py "
+        f"--start-date {start.isoformat()} --end-date {end.isoformat()} --driver-memory 6g"
+    )
+    return cmd + (f" --lakehouse-root {lakehouse_root}" if lakehouse_root else "")
+
+
+def sanity_command(start: date, end: date, host_lakehouse: str) -> str | None:
+    """check_sanity_counts.py knows the first 14 and the first 200 days only."""
+    for days_count, (first, last) in ((14, WINDOWS["slice"]), (200, WINDOWS["dev"])):
+        if start == first and end == last:
+            return (
+                f"uv run python scripts/check_sanity_counts.py {host_lakehouse} --days {days_count}"
+            )
+    return None
+
+
 def make_plan(
     start: date,
     end: date,
@@ -76,6 +104,7 @@ def make_plan(
     chunk_days: int,
     dag: str = DEFAULT_DAG,
     service: str = DEFAULT_SERVICE,
+    lakehouse_root: str | None = None,
 ) -> Plan:
     if end < start:
         raise ValueError("end date is before start date")
@@ -96,11 +125,32 @@ def make_plan(
                 backfill_command(part[0], part[-1], dag, service),
             )
         )
-    notes = []
+    notes = [
+        "The estimate is only as good as your minutes per date. Measured in this project: "
+        "24-36 min per date in Airflow on Jan 8-10 (almost empty lakehouse), but 3 h 50 min "
+        "for Jul 19 on the full 200 days on Windows. Time one late date before a long range."
+    ]
     if start > WINDOWS["dev"][1]:
         notes.append(
             "Holdout dates: run them on top of the finished 200 days, never in an empty "
-            "lakehouse (Silver history and survey waves come from the dev window)."
+            "lakehouse (Silver history and survey waves come from the dev window). If the "
+            "latest Airflow run before the first holdout date did not succeed, that date waits "
+            "forever: check list-runs, then add --ignore-first-depends-on-past (-I) to the "
+            "first holdout backfill."
+        )
+    if start <= WAVE_2_LABELS_COMPLETE <= end or (
+        start > WAVE_2_LABELS_COMPLETE and start <= WINDOWS["dev"][1]
+    ):
+        notes.append(
+            "Churn wave 2 is not built by the DAG: once 2026-05-28 is loaded, run "
+            "build_employee_churn_features.py by hand with --cutoff-wave 2 and the last loaded "
+            "date as --batch-date (runbook §3-4)."
+        )
+    if start <= WINDOWS["holdout"][1] <= end:
+        notes.append(
+            "After the holdout is loaded, build the evaluation snapshot by hand: "
+            "build_employee_churn_features.py --batch-date 2026-09-27 --cutoff-date 2026-07-20 "
+            "--label-days 70, then train with --test-cutoff 2026-07-20 (runbook, churn model)."
         )
     first_wave = SURVEY_WAVES[0][0]
     if end < first_wave:
@@ -123,8 +173,22 @@ def make_plan(
         estimated_hours=round(len(all_days) * minutes_per_date / 60, 1),
         chunks=chunks,
         rerun_one_date=backfill_command(start, start, dag, service, rerun=True),
+        runner_command=(
+            runner_command(start, end, lakehouse_root)
+            if len(all_days) >= RUNNER_FROM_DATES
+            else None
+        ),
+        sanity_command=sanity_command(start, end, _host_path(lakehouse_root)),
         notes=notes,
     )
+
+
+def _host_path(lakehouse_root: str | None) -> str:
+    """The lakehouse folder as seen from the project folder on your machine."""
+    prefix = "/opt/workspace/"
+    if lakehouse_root and lakehouse_root.startswith(prefix):
+        return lakehouse_root[len(prefix) :]
+    return lakehouse_root or "lakehouse"
 
 
 def format_plan(plan: Plan, minutes_per_date: float) -> str:
@@ -135,6 +199,28 @@ def format_plan(plan: Plan, minutes_per_date: float) -> str:
         f"  employee_surveys expected on {plan.survey_dates} wave dates",
         f"  estimated time: {plan.estimated_hours} h at {minutes_per_date:g} min per date",
         "",
+    ]
+    if plan.runner_command:
+        lines += [
+            f"{plan.dates} dates is a long range for Airflow. Faster: run_backfill.py, the same",
+            "jobs and DQ gates in one Spark session (about 2 h for 200 dates on a MacBook Air M4,",
+            "3-6 min per date on a 4-core laptop).",
+            (
+                "Start with an empty lakehouse folder."
+                if plan.start == WINDOWS["dev"][0].isoformat()
+                else "Run it on the lakehouse that already has the dates before it."
+            ),
+            "After a stop, run the same command again: finished dates are skipped.",
+            f"  {plan.runner_command}",
+        ]
+        if plan.sanity_command:
+            lines += ["Then check it against SANITY_CHECKS:", f"  {plan.sanity_command}"]
+        lines += [
+            "Dates loaded this way are not Airflow runs: check_dag_runs.py shows them as missing.",
+            "",
+            "Or with Airflow:",
+        ]
+    lines += [
         f"Run in {len(plan.chunks)} chunk(s); check each with check_dag_runs.py before the next:",
     ]
     lines += [f"  {c.command}" for c in plan.chunks]
@@ -170,6 +256,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--chunk-days", type=int, default=7, help="dates per backfill command")
     parser.add_argument("--dag", default=DEFAULT_DAG, help="DAG id")
     parser.add_argument("--service", default=DEFAULT_SERVICE, help="compose service with Airflow")
+    parser.add_argument(
+        "--lakehouse-root",
+        help="lakehouse folder inside the container for run_backfill.py, "
+        "e.g. /opt/workspace/lakehouse/full200 (default: the project's lakehouse)",
+    )
     parser.add_argument("--json", action="store_true", help="print the plan as JSON")
     return parser
 
@@ -193,6 +284,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             chunk_days=args.chunk_days,
             dag=args.dag,
             service=args.service,
+            lakehouse_root=args.lakehouse_root,
         )
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
