@@ -267,3 +267,18 @@ def test_a_later_wave_uses_the_rules_of_its_base_table() -> None:
     assert _hits(wrong, rules=rules)["severity_matches_catalog"] == "FAIL"
     other = _row("surprise", layer="gold", table_name="gold_b_wave_2")
     assert _hits(other, rules=rules)["recorded_rules_documented"] == "WARN"
+
+
+# What DuckDB printed on stdout before the CSV for a 25-second query in the reporting container.
+PROGRESS_BAR = "\r100% \u2595" + "\u2588" * 60 + "\u258f (00:00:25.52 elapsed)     \n"
+
+
+def test_cli_skips_a_progress_bar_before_the_header(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    export = tmp_path / "dq.csv"
+    export.write_bytes((PROGRESS_BAR + _to_csv([_row()])).encode())
+    assert dq.main(["--csv", str(export)]) == 0
+    captured = capsys.readouterr()
+    assert "Skipped 2 line(s) printed before the CSV header" in captured.err
+    assert "DQ Results Audit (1 rows" in captured.out
