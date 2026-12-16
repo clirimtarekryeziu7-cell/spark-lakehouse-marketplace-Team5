@@ -1,35 +1,35 @@
 {
   "name": "spark-lakehouse-marketplace",
   "metadata": {
-    "description": "Cross-harness agent plugins and engineering skill scaffolds for the CorpTech Spark Lakehouse course project.",
-    "version": "0.1.0"
+    "description": "Cross-harness agent plugins with engineering checklists and read-only diagnostics for the CorpTech Spark Lakehouse course project, built by Team 5.",
+    "version": "1.0.0"
   },
   "owner": {
-    "name": "CorpTech Lakehouse Course Team"
+    "name": "CorpTech Lakehouse Course Team 5"
   },
   "plugins": [
     {
       "name": "lakehouse-dev-ops",
-      "description": "Local Docker stack diagnostics, dataset verification, workspace rules, and CI/security triage helpers for spark-lakehouse-starter.",
-      "version": "0.1.0",
+      "description": "Local Docker stack diagnostics, workspace rules, and a local run of the CI and security checks (uv lock, Ruff, pytest, Gitleaks, Semgrep, Trivy) for spark-lakehouse-starter.",
+      "version": "1.0.0",
       "source": "./plugins/lakehouse-dev-ops"
     },
     {
       "name": "spark-medallion-coach",
-      "description": "Student engineering checklist scaffolds for Bronze metadata, Silver quarantine, Spark join skew inspection, and SCD Type 2 verification.",
-      "version": "0.1.0",
+      "description": "Read-only checks of the Bronze and Silver tables, Spark join skew evidence from the History Server, and an SCD Type 2 history audit for spark-lakehouse-starter.",
+      "version": "1.0.0",
       "source": "./plugins/spark-medallion-coach"
     },
     {
       "name": "dq-and-airflow-ops",
-      "description": "Student workflow scaffolds for Airflow incremental backfills, weekend FX handling, and PySpark Data Quality rule authoring.",
-      "version": "0.1.0",
+      "description": "Airflow backfill planning and run checks (weekend fx_rates, survey waves, exact re-run commands), plus Data Quality rule authoring with a read-only audit of dq_audit_results.",
+      "version": "1.0.0",
       "source": "./plugins/dq-and-airflow-ops"
     },
     {
       "name": "lakehouse-reporting-ml",
-      "description": "Student audit scaffolds for Gold KPI consistency, DuckDB/Streamlit reporting checks, and ML churn target-leakage reviews.",
-      "version": "0.1.0",
+      "description": "Gold mart KPI verification against SANITY_CHECKS and the architecture doc, reporting-layer checks, and a churn target-leakage audit that also checks the out-of-time test.",
+      "version": "1.0.0",
       "source": "./plugins/lakehouse-reporting-ml"
     }
   ]

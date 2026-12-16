@@ -1,14 +1,14 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "lakehouse-dev-ops",
-  "version": "0.1.0",
-  "description": "Local Docker stack diagnostics, dataset verification, workspace rules, and CI/security triage helpers for spark-lakehouse-starter.",
+  "version": "1.0.0",
+  "description": "Local Docker stack diagnostics, workspace rules, and a local run of the CI and security checks (uv lock, Ruff, pytest, Gitleaks, Semgrep, Trivy) for spark-lakehouse-starter.",
   "author": {
-    "name": "CorpTech Lakehouse Course Team",
-    "url": "https://github.com/smoothgrinder/spark-lakehouse-marketplace"
+    "name": "CorpTech Lakehouse Course Team 5",
+    "url": "https://github.com/clirimtarekryeziu7-cell/spark-lakehouse-marketplace-Team5"
   },
-  "homepage": "https://github.com/smoothgrinder/spark-lakehouse-marketplace",
-  "repository": "https://github.com/smoothgrinder/spark-lakehouse-marketplace",
+  "homepage": "https://github.com/clirimtarekryeziu7-cell/spark-lakehouse-marketplace-Team5",
+  "repository": "https://github.com/clirimtarekryeziu7-cell/spark-lakehouse-marketplace-Team5",
   "license": "MIT",
   "keywords": [
     "spark",

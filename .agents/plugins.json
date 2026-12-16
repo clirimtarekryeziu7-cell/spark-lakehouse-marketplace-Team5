@@ -2,7 +2,12 @@
   "entries": [
     {
       "path": "plugins",
-      "include_only": ["lakehouse-dev-ops"]
+      "include_only": [
+        "lakehouse-dev-ops",
+        "spark-medallion-coach",
+        "dq-and-airflow-ops",
+        "lakehouse-reporting-ml"
+      ]
     }
   ]
 }
