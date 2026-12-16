@@ -170,9 +170,10 @@ def test_optimized_stage_needs_a_second_application(capsys: pytest.CaptureFixtur
             [stage(1, 5, input_records=100, status="ACTIVE")],
             "No stage of this application is complete",
         ),
+        ([stage(1, 5, input_records=100, status="FAILED")], "it may have failed"),
         ([stage(1, 5, input_records=0)], "No completed stage read any records"),
     ],
-    ids=["no stages", "none complete", "complete but no records"],
+    ids=["no stages", "none complete", "all failed", "complete but no records"],
 )
 def test_an_unfinished_application_is_explained(
     stages: list[dict], words: str, capsys: pytest.CaptureFixture[str]

@@ -80,7 +80,7 @@ def heavy_stages(stages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not completed:
         raise SkewError(
             "No stage of this application is complete. It may still be running, "
-            "or its event log may be incomplete."
+            "it may have failed, or its event log may be incomplete."
         )
     done = [s for s in completed if records(s) > 0]
     if not done:
