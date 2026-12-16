@@ -123,6 +123,20 @@ def test_stage_can_be_chosen(capsys: pytest.CaptureFixture[str]) -> None:
     assert skew.main(["a", "--baseline-stage", "4"], fetch=fake(a=BEFORE)) == 2  # skipped
 
 
+def test_a_chosen_small_stage_counts_in_the_totals() -> None:
+    small = stage(1, 0.1, input_records=50, spill=100)
+    app = {
+        **BEFORE,
+        "stages": [small, *BEFORE["stages"][1:]],
+        "tasks": {**BEFORE["tasks"], 1: summary([10, 12, 13, 14])},
+    }
+    run = skew.summarize(fake(a=app), "a", stage_id=1)
+    assert (run["stages"], run["join_stage"]) == ([1, 2, 3], 1)
+    assert run["seconds"] == pytest.approx(2.1)
+    assert run["spill_memory"] == 2148
+    assert run["input_records"] == 1000  # still the large stages, to compare the runs' input
+
+
 def test_list_applications(capsys: pytest.CaptureFixture[str]) -> None:
     assert skew.main(["--list"], fetch=fake(app1=AFTER)) == 0
     assert "app1  2026-01-01T10:00:00  completed  bench" in capsys.readouterr().out
@@ -137,6 +151,37 @@ def test_problems_are_explained(argv: list[str], capsys: pytest.CaptureFixture[s
     apps = {"empty": {**AFTER, "stages": []}} if argv == ["empty"] else {}
     assert skew.main(argv, fetch=fake(**apps)) == 2
     assert capsys.readouterr().err.startswith("ERROR:")
+
+
+def test_optimized_stage_needs_a_second_application(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        skew.main(["a", "--optimized-stage", "2"], fetch=fake(a=BEFORE))
+    assert stopped.value.code == 2
+    assert "--optimized-stage needs a second application id" in capsys.readouterr().err
+    # With two ids the option is still allowed.
+    assert skew.main(["a", "b", "--optimized-stage", "5"], fetch=fake(a=BEFORE, b=AFTER)) == 0
+
+
+@pytest.mark.parametrize(
+    ("stages", "words"),
+    [
+        ([], "no stages"),
+        (
+            [stage(1, 5, input_records=100, status="ACTIVE")],
+            "No stage of this application is complete",
+        ),
+        ([stage(1, 5, input_records=100, status="FAILED")], "it may have failed"),
+        ([stage(1, 5, input_records=0)], "No completed stage read any records"),
+    ],
+    ids=["no stages", "none complete", "all failed", "complete but no records"],
+)
+def test_an_unfinished_application_is_explained(
+    stages: list[dict], words: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert skew.main(["a"], fetch=fake(a={**AFTER, "stages": stages})) == 2
+    err = capsys.readouterr().err
+    assert words in err
+    assert ("event log" in err) == (words != "No completed stage read any records")
 
 
 @pytest.mark.parametrize("url", ["http://127.0.0.1:1", "file:///etc/passwd"])
